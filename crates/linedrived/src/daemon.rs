@@ -30,12 +30,13 @@ use crate::{
     dialogue::{self, Matcher},
     discdb::Index,
     drive::{Drive, Tray},
-    guess, library, makemkv,
+    guess, library,
+    lookup::Lookup,
+    makemkv,
     notify::Notifier,
     process::{self, Cancelled},
     store::Store,
     subtitles::{OutOfDownloads, Session, Subtitles},
-    tmdb::Tmdb,
 };
 
 /// How long to wait before trying to file something again.
@@ -57,7 +58,7 @@ struct State {
 pub struct Daemon {
     config: Config,
     index: Index,
-    tmdb: Option<Tmdb>,
+    lookup: Option<Lookup>,
     subtitles: Option<Subtitles>,
     notifier: Notifier,
     store: Store,
@@ -118,7 +119,7 @@ impl Daemon {
             })
             .collect();
         Ok(Arc::new(Self {
-            tmdb: Tmdb::new(&config.tmdb)?,
+            lookup: Lookup::new(&config)?,
             subtitles: config
                 .listen
                 .as_ref()
@@ -985,8 +986,8 @@ impl Daemon {
         if let Some(found) = self.index.identify(titles, self.config.min_title_seconds) {
             let mut media = found.media;
             // The whole season, for when an episode needs correcting.
-            if let (Some(tmdb), Some(id), Some(season)) = (&self.tmdb, media.tmdb, media.season) {
-                match tmdb.season(id, season) {
+            if let (Some(lookup), Some(season)) = (&self.lookup, media.season) {
+                match lookup.season(media.tmdb, media.imdb.as_deref(), season) {
                     Ok(episodes) if !episodes.is_empty() => media.episodes = episodes,
                     Ok(_) => {}
                     Err(e) => warn!("{e:#}"),
@@ -1034,6 +1035,7 @@ impl Daemon {
                         title: label.name.clone(),
                         year: None,
                         tmdb: None,
+                        imdb: None,
                         season,
                         episodes: vec![],
                     },
@@ -1056,13 +1058,13 @@ impl Daemon {
         name: &str,
         titles: &[Title],
     ) -> Result<(Option<Candidate>, Vec<Candidate>, Option<String>)> {
-        let Some(tmdb) = &self.tmdb else {
-            let note = "No TMDb key is set, so this is only the disc's own name.";
+        let Some(lookup) = &self.lookup else {
+            let note = "No TMDb or OMDb key is set, so this is only the disc's own name.";
             return Ok((None, vec![], Some(note.into())));
         };
-        let candidates = tmdb.search(kind, name, None)?;
+        let candidates = lookup.search(kind, name, None)?;
         let Some(top) = candidates.first().cloned() else {
-            let note = format!("TMDb has nothing called \"{name}\".");
+            let note = format!("{} has nothing called \"{name}\".", lookup.name());
             return Ok((None, candidates, Some(note)));
         };
         let wanted = guess::normalize(name);
@@ -1081,8 +1083,8 @@ impl Daemon {
                 let minutes = titles.iter().map(|t| t.seconds).max().unwrap_or(0) / 60;
                 let fits = |c: &&Candidate| {
                     kind == MediaKind::Movie
-                        && tmdb
-                            .runtime(c.tmdb)
+                        && lookup
+                            .runtime(c)
                             .ok()
                             .flatten()
                             .is_some_and(|m| m.abs_diff(minutes) <= 3)
@@ -1104,18 +1106,21 @@ impl Daemon {
     }
 
     fn media(&self, candidate: &Candidate, season: Option<u16>) -> Media {
-        let episodes = match (&self.tmdb, season) {
-            (Some(tmdb), Some(season)) => tmdb.season(candidate.tmdb, season).unwrap_or_else(|e| {
-                warn!("{e:#}");
-                vec![]
-            }),
+        let episodes = match (&self.lookup, season) {
+            (Some(lookup), Some(season)) => lookup
+                .season(candidate.tmdb, candidate.imdb.as_deref(), season)
+                .unwrap_or_else(|e| {
+                    warn!("{e:#}");
+                    vec![]
+                }),
             _ => vec![],
         };
         Media {
             kind: candidate.kind,
             title: candidate.title.clone(),
             year: candidate.year,
-            tmdb: Some(candidate.tmdb),
+            tmdb: candidate.tmdb,
+            imdb: candidate.imdb.clone(),
             season,
             episodes,
         }
@@ -1188,36 +1193,42 @@ impl Daemon {
         match request {
             Request::Status => Ok(Response::Snapshot(self.snapshot())),
             Request::Search { kind, query, year } => {
-                let tmdb = self
-                    .tmdb
+                let lookup = self
+                    .lookup
                     .as_ref()
-                    .context("no TMDb key is set, so there's nothing to search")?;
-                Ok(Response::Candidates(tmdb.search(kind, &query, year)?))
+                    .context("no TMDb or OMDb key is set, so there's nothing to search")?;
+                Ok(Response::Candidates(lookup.search(kind, &query, year)?))
             }
             Request::Identify {
                 job,
                 kind,
                 tmdb,
+                imdb,
                 title,
                 year,
                 season,
                 first_episode,
             } => {
                 let season = (kind == MediaKind::Show).then(|| season.unwrap_or(1));
-                let media = match (tmdb, title) {
-                    (Some(id), _) => {
-                        let tmdb = self.tmdb.as_ref().context("no TMDb key is set")?;
-                        self.media(&tmdb.by_id(kind, id)?, season)
+                let known = self
+                    .lookup
+                    .as_ref()
+                    .filter(|l| l.knows(tmdb, imdb.as_deref()));
+                let media = match (known, title) {
+                    (Some(lookup), _) => {
+                        self.media(&lookup.by_id(kind, tmdb, imdb.as_deref())?, season)
                     }
+                    // An id only the other service knows is still its id.
                     (None, Some(title)) if !title.trim().is_empty() => Media {
                         kind,
                         title: title.trim().into(),
                         year,
-                        tmdb: None,
+                        tmdb,
+                        imdb,
                         season,
                         episodes: vec![],
                     },
-                    _ => bail!("give a TMDb id or a title"),
+                    _ => bail!("give a title, or an id that can be looked up"),
                 };
                 let disc = self.job(job)?.disc;
                 let number = guess::label(&disc.name)

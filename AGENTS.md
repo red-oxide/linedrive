@@ -18,6 +18,7 @@ linedrive is; this file covers how to work on it.
   - `dialogue.rs`, `subtitles.rs`: telling episodes apart by what's said
   - `makemkv.rs`: parses `makemkvcon --robot`
   - `process.rs`: runs tools, stops hung ones, checks lengths
+  - `lookup.rs`, `tmdb.rs`, `omdb.rs`: looking names up
   - `names.rs`: the name templates
   - `library.rs`: where files go, and copying into the library
 - `crates/linedrive-api`: types and socket client shared with the client

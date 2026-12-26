@@ -18,15 +18,17 @@ struct Rules {
 }
 
 const MOVIE: Rules = Rules {
-    fields: &["title", "year", "tmdb"],
+    fields: &["title", "year", "tmdb", "imdb"],
     needs: &["title"],
 };
 const EPISODE: Rules = Rules {
-    fields: &["title", "year", "tmdb", "season", "episode", "last", "name"],
+    fields: &[
+        "title", "year", "tmdb", "imdb", "season", "episode", "last", "name",
+    ],
     needs: &["title", "season", "episode"],
 };
 const EXTRA: Rules = Rules {
-    fields: &["title", "year", "tmdb", "name"],
+    fields: &["title", "year", "tmdb", "imdb", "name"],
     needs: &["title", "name"],
 };
 
@@ -62,15 +64,18 @@ impl Default for Names {
         let parse = |text, rules| Template::parse(text, rules).expect("the defaults are valid");
         Self {
             movie: parse(
-                "{title}< ({year})>< [tmdbid-{tmdb}]>/{title}< ({year})>< [tmdbid-{tmdb}]>",
+                "{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>/{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>",
                 &MOVIE,
             ),
             episode: parse(
-                "{title}< ({year})>< [tmdbid-{tmdb}]>/Season {season:02}/\
+                "{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>/Season {season:02}/\
                  {title}< ({year})> S{season:02}E{episode:02}<-E{last:02}>< - {name}>",
                 &EPISODE,
             ),
-            extra: parse("{title}< ({year})>< [tmdbid-{tmdb}]>/extras/{name}", &EXTRA),
+            extra: parse(
+                "{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>/extras/{name}",
+                &EXTRA,
+            ),
         }
     }
 }

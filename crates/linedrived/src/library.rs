@@ -15,25 +15,39 @@ use linedrive_api::{Assignment, Episode, Job, Media, MediaKind, Title};
 
 use crate::{config::Library, names::Names, process::Cancelled};
 
-/// Whether a folder's name carries this TMDb id, as Jellyfin
-/// (`[tmdbid-949]`, `[tmdbid=949]`) or Plex (`{tmdb-949}`) writes it.
-fn has_id(name: &str, id: u64) -> bool {
+/// Whether a folder's name carries this id, as Jellyfin (`[tmdbid-949]`,
+/// `[tmdbid=949]`) or Plex (`{tmdb-949}`) writes it. `service` is `tmdb` or
+/// `imdb`.
+fn has_id(name: &str, service: &str, id: &str) -> bool {
     let name = name.to_lowercase();
-    ["[tmdbid-", "[tmdbid=", "{tmdb-"].iter().any(|tag| {
-        name.split_once(tag)
+    let tags = [
+        format!("[{service}id-"),
+        format!("[{service}id="),
+        format!("{{{service}-"),
+    ];
+    tags.iter().any(|tag| {
+        name.split_once(tag.as_str())
             .and_then(|(_, rest)| rest.split_once([']', '}']))
-            .is_some_and(|(found, _)| found == id.to_string())
+            .is_some_and(|(found, _)| found == id)
     })
 }
 
-/// The library's folder for a TMDb id, whatever it's called.
-fn existing_folder(root: &Path, id: u64) -> Option<String> {
+/// The library's folder for something, by its id, whatever it's called.
+fn existing_folder(root: &Path, media: &Media) -> Option<String> {
+    let tmdb = media.tmdb.map(|id| id.to_string());
+    let ids: Vec<(&str, &str)> = [("tmdb", tmdb.as_deref()), ("imdb", media.imdb.as_deref())]
+        .into_iter()
+        .filter_map(|(service, id)| Some((service, id?)))
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
     fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)
         .filter(|e| e.path().is_dir())
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| has_id(n, id))
+        .filter(|n| ids.iter().any(|(service, id)| has_id(n, service, id)))
         // Always the same one, if there are several.
         .min()
 }
@@ -76,6 +90,7 @@ fn relative(names: &Names, media: &Media, title: &Title) -> Option<Vec<String>> 
         "title" => Some(media.title.clone()),
         "year" => media.year.map(|y| y.to_string()),
         "tmdb" => media.tmdb.map(|id| id.to_string()),
+        "imdb" => media.imdb.clone(),
         "season" => numbers.map(|(season, ..)| season.to_string()),
         "episode" => numbers.map(|(_, number, _)| number.to_string()),
         "last" => numbers.and_then(|(.., last)| last.map(|l| l.to_string())),
@@ -86,7 +101,7 @@ fn relative(names: &Names, media: &Media, title: &Title) -> Option<Vec<String>> 
 
 /// Where a title belongs, or `None` if it's skipped or unidentified. Looks at
 /// the library, which may be a slow network mount: if it already has a folder
-/// for this TMDb id, that one is used.
+/// for this id, that one is used.
 pub fn destination(
     library: &Library,
     names: &Names,
@@ -99,7 +114,7 @@ pub fn destination(
         MediaKind::Show => &library.shows,
     };
     if parts.len() > 1
-        && let Some(existing) = media.tmdb.and_then(|id| existing_folder(root, id))
+        && let Some(existing) = existing_folder(root, media)
     {
         // A movie named after its folder still is.
         let last = parts.len() - 1;
@@ -119,6 +134,7 @@ pub fn examples(names: &Names) -> Vec<String> {
         title: title.into(),
         year: Some(year),
         tmdb: Some(tmdb),
+        imdb: None,
         season: Some(1),
         episodes: vec![Episode {
             number: 2,
@@ -292,6 +308,7 @@ mod tests {
             title: name.into(),
             year: Some(1999),
             tmdb: None,
+            imdb: None,
             season: Some(1),
             episodes: vec![
                 Episode {
@@ -377,6 +394,16 @@ mod tests {
             "/s/Show (1999) [tmdbid-7]/Season 01/Show (1999) S01E01.mkv"
         );
 
+        let imdb = Media {
+            tmdb: None,
+            imdb: Some("tt0113277".into()),
+            ..movie
+        };
+        assert_eq!(
+            path(&imdb, Assignment::Movie),
+            "/m/Heat (1999) [imdbid-tt0113277]/Heat (1999) [imdbid-tt0113277].mkv"
+        );
+
         // A folder that's already there for it is used as it is.
         let dir = tempfile::tempdir().unwrap();
         for name in ["Show [tmdbid=77]", "The Show (US) {tmdb-7}"] {
@@ -412,6 +439,14 @@ mod tests {
                 "Heat (1995) [tmdbid-949]/extras/Making Of.mkv",
             ]
         );
+    }
+
+    #[test]
+    fn folders_are_found_by_either_id() {
+        assert!(has_id("Heat [imdbid-tt0113277]", "imdb", "tt0113277"));
+        assert!(has_id("Heat {imdb-tt0113277}", "imdb", "tt0113277"));
+        assert!(!has_id("Heat [imdbid-tt01132778]", "imdb", "tt0113277"));
+        assert!(!has_id("Heat [tmdbid-949]", "imdb", "949"));
     }
 
     #[test]

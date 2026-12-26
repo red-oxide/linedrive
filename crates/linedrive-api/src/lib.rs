@@ -67,9 +67,12 @@ pub struct Media {
     pub title: String,
     pub year: Option<u16>,
     pub tmdb: Option<u64>,
+    /// Like `tt0113277`.
+    #[serde(default)]
+    pub imdb: Option<String>,
     /// Shows only.
     pub season: Option<u16>,
-    /// The season's episodes, when TMDb knows them.
+    /// The season's episodes, when they're known.
     #[serde(default)]
     pub episodes: Vec<Episode>,
 }
@@ -84,11 +87,13 @@ impl Media {
     }
 }
 
-/// A TMDb search result.
+/// A search result, from TMDb or OMDb.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
     pub kind: MediaKind,
-    pub tmdb: u64,
+    pub tmdb: Option<u64>,
+    #[serde(default)]
+    pub imdb: Option<String>,
     pub title: String,
     pub year: Option<u16>,
     pub overview: String,
@@ -344,12 +349,15 @@ pub enum Request {
         query: String,
         year: Option<u16>,
     },
-    /// Says what a disc is. With a `tmdb` id, its name, year and episodes
-    /// come from TMDb; without, `title` and `year` are used as given.
+    /// Says what a disc is. With an id that the lookup service knows, its
+    /// name, year and episodes come from there; without, `title` and `year`
+    /// are used as given.
     Identify {
         job: u32,
         kind: MediaKind,
         tmdb: Option<u64>,
+        #[serde(default)]
+        imdb: Option<String>,
         title: Option<String>,
         year: Option<u16>,
         season: Option<u16>,

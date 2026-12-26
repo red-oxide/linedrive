@@ -566,6 +566,7 @@ fn a_review_can_be_corrected() {
         job: 1,
         kind,
         tmdb: None,
+        imdb: None,
         title: Some("Right Show".into()),
         year: Some(2004),
         season,

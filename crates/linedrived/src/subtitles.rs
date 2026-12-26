@@ -199,9 +199,16 @@ impl Service {
             .query("episode_number", &episode)
             .query("languages", language)
             .query("order_by", "download_count");
-        request = match media.tmdb {
-            Some(id) => request.query("parent_tmdb_id", id.to_string()),
-            None => request.query("query", media.title.to_lowercase()),
+        // They write IMDb ids as plain numbers.
+        let imdb = media.imdb.as_deref().map(|id| {
+            id.trim_start_matches("tt")
+                .trim_start_matches('0')
+                .to_owned()
+        });
+        request = match (media.tmdb, imdb) {
+            (Some(id), _) => request.query("parent_tmdb_id", id.to_string()),
+            (None, Some(id)) => request.query("parent_imdb_id", id),
+            (None, None) => request.query("query", media.title.to_lowercase()),
         };
         let found: Found = self.read(request.query("season_number", &season).call())?;
         let file = found
@@ -257,7 +264,7 @@ impl Service {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
@@ -269,7 +276,7 @@ mod tests {
     use super::*;
 
     /// Answers one request with each reply, and passes on what was asked.
-    fn server(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>) {
+    pub fn server(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sender, requests) = mpsc::channel();
@@ -312,6 +319,7 @@ mod tests {
             title: "Show".into(),
             year: Some(1991),
             tmdb: Some(42),
+            imdb: None,
             season: Some(1),
             episodes: vec![],
         }
@@ -370,6 +378,22 @@ mod tests {
         assert!(get().contains("Hello"));
         assert!(!subtitles.costs(&media(), 1, 2));
         assert!(dir.path().join("subs/Show (1991)/S01E02.srt").exists());
+    }
+
+    #[test]
+    fn asks_by_imdb_id_too() {
+        let (url, requests) = server(vec![(200, r#"{"data":[]}"#.into())]);
+        let dir = tempfile::tempdir().unwrap();
+        let subtitles = subtitles(dir.path(), url);
+        let media = Media {
+            tmdb: None,
+            imdb: Some("tt0101120".into()),
+            ..media()
+        };
+        let found = subtitles.get(&mut Session::default(), &media, 1, 1);
+        assert_eq!(found.unwrap(), None);
+        let search = requests.recv().unwrap();
+        assert!(search.contains("&parent_imdb_id=101120&"), "{search}");
     }
 
     #[test]

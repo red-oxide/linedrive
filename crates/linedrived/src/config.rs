@@ -42,8 +42,12 @@ pub struct Config {
     pub makemkv: MakeMkv,
     #[serde(default)]
     pub encode: Encode,
+    /// Where to look names up, if there's a key for both.
+    pub lookup: Option<Service>,
     #[serde(default)]
     pub tmdb: Tmdb,
+    #[serde(default)]
+    pub omdb: Omdb,
     /// Checks guessed episode numbers by listening. Off without this.
     pub listen: Option<Listen>,
     pub ntfy: Option<Ntfy>,
@@ -129,6 +133,30 @@ impl Encode {
             DiscKind::Dvd => &self.dvd,
             DiscKind::Bluray => &self.bluray,
             DiscKind::Uhd => &self.uhd,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    Tmdb,
+    Omdb,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Omdb {
+    /// File holding an OMDb API key.
+    pub key_file: Option<PathBuf>,
+    pub url: String,
+}
+
+impl Default for Omdb {
+    fn default() -> Self {
+        Self {
+            key_file: None,
+            url: "https://www.omdbapi.com/".into(),
         }
     }
 }

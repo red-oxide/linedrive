@@ -338,7 +338,7 @@ fn kind_name(kind: MediaKind) -> &'static str {
 
 const HELP: &[(&str, &str)] = &[
     ("a", "approve, and start ripping"),
-    ("s", "search TMDb for what the disc is"),
+    ("s", "search for what the disc is"),
     ("n", "type the name yourself: Title (Year)"),
     ("S", "set the season, and the first episode if you like"),
     ("space", "skip a title, or take it after all"),
