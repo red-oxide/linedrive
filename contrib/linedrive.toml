@@ -39,6 +39,8 @@ shows  = "/srv/media/TV Shows"
 # makemkvcon = "makemkvcon"
 # handbrake  = "HandBrakeCLI"
 # ffprobe    = "ffprobe"
+# ffmpeg     = "ffmpeg"
+# whisper    = "whisper-cli"
 
 [makemkv]
 # key_file = "/run/secrets/makemkv-key"
@@ -52,6 +54,19 @@ uhd = []
 [tmdb]
 # key_file = "/run/secrets/tmdb-key"
 # language = "en-US"
+
+# Listens to episodes whose numbers are only guesses, and compares them with
+# subtitles before filing. Off unless this section is there. Subtitles are kept
+# in the state folder, as subtitles/Show (Year)/S01E02.srt; put your own there
+# if you have them. OpenSubtitles allows few downloads a day to free accounts.
+# [listen]
+# model    = "/usr/share/whisper/ggml-base.en.bin"
+# language = "en"
+#
+# [listen.opensubtitles]
+# key_file      = "/run/secrets/opensubtitles-key"
+# username      = "you"
+# password_file = "/run/secrets/opensubtitles-password"
 
 # Tells you when a disc is ready to check, done, or failed.
 # [ntfy]

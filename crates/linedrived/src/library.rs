@@ -216,11 +216,16 @@ pub fn deliver(
         "the library folder {} isn't there (is it mounted?)",
         root.display()
     );
-    ensure!(
-        replace || !to.exists(),
-        "{} is already in the library",
-        to.display()
-    );
+    if !replace && let Ok(there) = fs::metadata(to) {
+        // To the byte the same size: it was filed just before a crash that
+        // kept that from being recorded. Nothing was there on approval.
+        ensure!(
+            there.len() == fs::metadata(from)?.len(),
+            "{} is already in the library",
+            to.display()
+        );
+        return Ok(());
+    }
     let folder = to.parent().context("no folder")?;
     fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
     let name = to.file_name().context("no name")?.to_string_lossy();
@@ -454,6 +459,9 @@ mod tests {
         assert_eq!(fs::read_dir(root.join("X")).unwrap().count(), 0);
         go(false, false).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "movie");
+        // The same file again was filed before a crash; another isn't ours.
+        go(false, false).unwrap();
+        fs::write(&to, "another movie").unwrap();
         assert!(
             go(false, false)
                 .unwrap_err()

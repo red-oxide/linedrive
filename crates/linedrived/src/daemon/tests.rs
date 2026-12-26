@@ -49,6 +49,22 @@ case "$*" in
 esac
 "#;
 
+/// "Transcribes" with a file named after the title: the rip's folder says
+/// which it is.
+const FFMPEG: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$@" >> "$here/ffmpeg-calls"
+for last; do :; done
+echo "$last" | sed 's/.*title-\([0-9]*\).*/\1/' > "$last"
+"#;
+
+const WHISPER: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+for last; do :; done
+[ -e "$here/deaf" ] && exit 1
+cat "$here/said-$(cat "$last")"
+"#;
+
 const HANDBRAKE: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 [ -e "$here/no-gpu" ] && exit 3
@@ -83,6 +99,8 @@ impl Rig {
             ("makemkvcon", MAKEMKV),
             ("HandBrakeCLI", HANDBRAKE),
             ("ffprobe", FFPROBE),
+            ("ffmpeg", FFMPEG),
+            ("whisper", WHISPER),
         ] {
             fs::write(at(name), script).unwrap();
             fs::set_permissions(at(name), fs::Permissions::from_mode(0o755)).unwrap();
@@ -100,10 +118,15 @@ impl Rig {
 
     fn boot(dir: &Path, settings: &str, tray: &Arc<Mutex<Tray>>) -> Arc<Daemon> {
         let d = dir.display();
+        let listen = if dir.join("listen").exists() {
+            format!("[listen]\nmodel='{d}/model'\n")
+        } else {
+            String::new()
+        };
         let config: Config = toml::from_str(&format!(
             "state_dir='{d}/state'\nstaging_dir='{d}/staging'\ndrives=['/dev/fake']\n{settings}\n\
              [library]\nmovies='{d}/Movies'\nshows='{d}/Shows'\n\
-             [tools]\nmakemkvcon='{d}/makemkvcon'\nhandbrake='{d}/HandBrakeCLI'\nffprobe='{d}/ffprobe'\n"
+             {listen}[tools]\nmakemkvcon='{d}/makemkvcon'\nhandbrake='{d}/HandBrakeCLI'\nffprobe='{d}/ffprobe'\nffmpeg='{d}/ffmpeg'\nwhisper='{d}/whisper'\n"
         ))
         .unwrap();
         let daemon = Daemon::new(config, Duration::from_millis(20)).unwrap();
@@ -243,7 +266,7 @@ fn a_bad_title_keeps_the_disc_and_only_it_is_ripped_again() {
 
     rig.untouch("scratched-1");
     fs::write(rig.dir.path().join("calls"), "").unwrap();
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
     let calls = fs::read_to_string(rig.dir.path().join("calls")).unwrap();
     assert_eq!(calls.lines().count(), 1, "{calls}");
@@ -259,7 +282,7 @@ fn a_failed_encode_is_retried_without_the_disc() {
     rig.wait("eject", |s| s.drives[0].state == DriveState::Empty);
     assert_eq!(rig.wait_failure(1).stage, Stage::Encode);
     rig.untouch("no-gpu");
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
 }
 
@@ -289,7 +312,7 @@ fn a_missing_library_is_not_made_and_is_tried_again_later() {
     assert_eq!(failure.stage, Stage::File);
     assert!(failure.retry_at.is_some());
     fs::create_dir(rig.dir.path().join("Shows")).unwrap();
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
 }
 
@@ -307,9 +330,213 @@ fn a_restart_picks_up_where_it_stopped() {
     // A second daemon on the same state, as after a crash.
     let empty = Arc::new(Mutex::new(Tray::Empty));
     rig.daemon = Rig::boot(rig.dir.path(), "", &empty);
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
     assert_eq!(rig.library().len(), 3);
+}
+
+/// Rips and encodes with the library away, so everything waits to be filed.
+fn waiting_to_file() -> Rig {
+    let rig = Rig::new("");
+    fs::remove_dir(rig.dir.path().join("Shows")).unwrap();
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("filing to fail", |s| {
+        s.activity.is_empty()
+            && s.jobs[0].wanted().all(|t| {
+                let failed = t.error.as_ref().is_some_and(|e| e.stage == Stage::File);
+                t.state == TitleState::Encoded && failed
+            })
+    });
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig
+}
+
+#[test]
+fn a_damaged_encode_is_made_again_from_the_rip() {
+    let rig = waiting_to_file();
+    let staging = rig.daemon.staging(1);
+    fs::write(staging.join("title-0/encoded.mkv"), "").unwrap();
+    fs::remove_file(staging.join("title-1/encoded.mkv")).unwrap();
+    fs::create_dir(rig.dir.path().join("Shows")).unwrap();
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.wait_stage(1, Stage::Done);
+    let first = "Shows/Some Show/Season 02/Some Show S02E01.mkv";
+    let filed = fs::read_to_string(rig.dir.path().join(first)).unwrap();
+    assert_eq!(filed, "2520");
+}
+
+#[test]
+fn a_damaged_rip_waits_for_the_disc() {
+    let rig = waiting_to_file();
+    fs::remove_dir_all(rig.daemon.staging(1).join("title-2")).unwrap();
+    fs::create_dir(rig.dir.path().join("Shows")).unwrap();
+    fs::write(rig.dir.path().join("calls"), "").unwrap();
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.wait("the others", |_| rig.library().len() == 2);
+    rig.wait_stage(1, Stage::Rip);
+    rig.insert();
+    rig.wait_stage(1, Stage::Done);
+    let calls = fs::read_to_string(rig.dir.path().join("calls")).unwrap();
+    assert_eq!(calls.matches(" mkv ").count(), 1, "{calls}");
+}
+
+#[test]
+fn a_retry_can_start_over_from_the_disc() {
+    let rig = Rig::new("");
+    rig.touch("no-gpu");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("all to fail", |s| {
+        s.activity.is_empty() && s.jobs[0].wanted().all(|t| t.error.is_some())
+    });
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig.untouch("no-gpu");
+    rig.ok(Request::Retry { job: 1, rip: true });
+    assert_eq!(rig.daemon.job(1).unwrap().stage(), Stage::Rip);
+    rig.insert();
+    rig.wait_stage(1, Stage::Done);
+}
+
+#[test]
+fn a_crash_after_filing_does_not_stop_the_job() {
+    let mut rig = waiting_to_file();
+    // As if title 0 had arrived, and the power went before that was saved.
+    let folder = rig.dir.path().join("Shows/Some Show/Season 02");
+    fs::create_dir_all(&folder).unwrap();
+    let encoded = rig.daemon.staging(1).join("title-0/encoded.mkv");
+    fs::copy(encoded, folder.join("Some Show S02E01.mkv")).unwrap();
+    let empty = Arc::new(Mutex::new(Tray::Empty));
+    rig.daemon = Rig::boot(rig.dir.path(), "", &empty);
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(rig.library().len(), 3);
+}
+
+/// A disc whose titles 0, 1 and 2 are really the given episodes, with
+/// subtitles for every episode of the season but `missing`.
+fn listening(really: [u16; 3], missing: &[u16]) -> Rig {
+    let mut rig = Rig::new("");
+    rig.touch("listen");
+    let say = |n: u16, from, to| dialogue::tests::dialogue(n.into(), 3000)[from..to].join(" ");
+    for (title, number) in really.iter().enumerate() {
+        let path = rig.dir.path().join(format!("said-{title}"));
+        fs::write(path, say(*number, 500, 1300)).unwrap();
+    }
+    let folder = rig.dir.path().join("state/subtitles/Some Show");
+    fs::create_dir_all(&folder).unwrap();
+    for number in (1..=9).filter(|n| !missing.contains(n)) {
+        let path = folder.join(format!("S02E0{number}.srt"));
+        fs::write(path, say(number, 0, 3000)).unwrap();
+    }
+    rig.daemon = Rig::boot(rig.dir.path(), "", &rig.tray);
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig
+}
+
+fn episode_numbers(job: &Job) -> Vec<u16> {
+    job.titles
+        .iter()
+        .filter_map(|t| match t.assignment {
+            Assignment::Episode { number, .. } => Some(number),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn right_numbers_are_filed_without_asking_again() {
+    let rig = listening([1, 2, 3], &[]);
+    let job = rig.wait_stage(1, Stage::Done);
+    assert_eq!(job.check, Check::Settled);
+    assert_eq!(rig.library().len(), 3);
+}
+
+#[test]
+fn wrong_numbers_are_put_right_and_wait() {
+    // In another order, and one from further on in the season.
+    let rig = listening([3, 1, 6], &[]);
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert_eq!(episode_numbers(&job), [3, 1, 6]);
+    assert!(job.wanted().all(|t| t.sure));
+    assert!(
+        job.notes[0].contains("title 0 from 1 to 3"),
+        "{:?}",
+        job.notes
+    );
+    rig.wait("the encodes", |s| {
+        s.jobs[0].wanted().all(|t| t.state == TitleState::Encoded)
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert!(rig.library().is_empty());
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(
+        rig.library(),
+        [
+            "Shows/Some Show/Season 02/Some Show S02E01.mkv",
+            "Shows/Some Show/Season 02/Some Show S02E03.mkv",
+            "Shows/Some Show/Season 02/Some Show S02E06.mkv",
+        ]
+    );
+}
+
+#[test]
+fn what_cannot_be_placed_is_asked_about() {
+    let rig = listening([2, 1, 3], &[3]);
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert_eq!(episode_numbers(&job), [2, 1, 3]);
+    let sure: Vec<bool> = job.wanted().map(|t| t.sure).collect();
+    assert_eq!(sure, [true, true, false]);
+    assert!(job.notes[1].contains("couldn't place 1"), "{:?}", job.notes);
+    // Numbers can still be changed, but a title that wasn't ripped can't be.
+    let assign = |title, assignment| Request::Assign {
+        job: 1,
+        title,
+        assignment,
+    };
+    rig.ok(assign(2, Assignment::Skip));
+    let extra = Assignment::Extra { name: "x".into() };
+    assert!(rig.error(assign(3, extra)).contains("wasn't ripped"));
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(rig.library().len(), 2);
+}
+
+#[test]
+fn unplaced_titles_never_share_a_number() {
+    // Title 1 takes title 2's number; neither of the others is placed.
+    let rig = listening([1, 3, 2], &[1, 2]);
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert_eq!(episode_numbers(&job), [1, 3, 2]);
+}
+
+#[test]
+fn without_subtitles_the_numbers_are_asked_about() {
+    let rig = listening([1, 2, 3], &[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert!(job.notes[0].contains("no subtitles"), "{:?}", job.notes);
+    assert_eq!(episode_numbers(&job), [1, 2, 3]);
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+}
+
+#[test]
+fn a_failure_to_listen_does_not_stop_the_job() {
+    let rig = listening([1, 2, 3], &[]);
+    rig.touch("deaf");
+    let job = rig.wait("a decision", |s| {
+        matches!(s.jobs[0].stage(), Stage::Confirm | Stage::Done)
+    });
+    if job.jobs[0].stage() == Stage::Confirm {
+        assert!(job.jobs[0].notes[0].contains("whisper failed"));
+        rig.approve();
+    }
+    rig.wait_stage(1, Stage::Done);
 }
 
 #[test]

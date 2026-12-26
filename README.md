@@ -23,7 +23,8 @@ It's a daemon (`linedrived`) next to the optical drive and a terminal client
   "play all" order, runtimes, and where the previous disc ended.
 - **Never starts over.** Each title's progress is saved after every step. A failed
   encode is retried without the disc, and a scratched title doesn't cost you the
-  others.
+  others. If a finished rip or encode is damaged since, the title goes back to
+  the last step that's still good.
 - **Doesn't get stuck.** A tool that goes silent is stopped, and the error says
   which one and why.
 - **Checks the results.** HandBrake reports success on a rip that was cut short,
@@ -123,7 +124,32 @@ weren't listed, with the first episode known and runtimes rounded as TMDb does:
   one: most shows' episodes are too alike in length to be sure.
 
 So check the order of discs that aren't listed. TMDb's real runtimes are rougher
-than these, so expect a little worse.
+than these, so expect a little worse. Or have linedrive check it:
+
+## Listening
+
+With `listen.enable`, linedrive listens to episodes whose numbers are only
+guesses. Once the disc is ripped, it transcribes six minutes of each with
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp), on your machine, and
+compares that with the season's subtitles. If the numbers were right, the files are
+filed. If not, or if it can't tell, it puts right what it can and asks you before
+filing.
+
+```nix
+services.linedrive.listen = {
+  enable = true;
+  opensubtitles = {
+    keyFile = "/run/secrets/opensubtitles-key";
+    username = "you";
+    passwordFile = "/run/secrets/opensubtitles-password";
+  };
+};
+```
+
+The subtitles come from [OpenSubtitles](https://www.opensubtitles.com), which limits
+how many a free account may download a day. linedrive downloads as few as it can and
+keeps them. You can also put your own in
+`/var/lib/linedrive/subtitles/Show (Year)/S01E02.srt`, and need no account.
 
 ## Credits
 

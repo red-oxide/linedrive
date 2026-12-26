@@ -189,11 +189,28 @@ impl App {
                 }];
             }
             KeyCode::Char('?') => self.popup = Some(Popup::Help),
-            KeyCode::Char('r') => return vec![Request::Retry { job: id }],
+            KeyCode::Char('r') => {
+                return vec![Request::Retry {
+                    job: id,
+                    rip: false,
+                }];
+            }
+            KeyCode::Char('R') if job.failure().is_some() => {
+                return vec![Request::Retry { job: id, rip: true }];
+            }
             KeyCode::Char('c') if !matches!(job.stage(), Stage::Done | Stage::Cancelled) => {
                 self.popup = Some(Popup::Cancel);
             }
             key if job.stage() == Stage::Review => return self.review_key(&job, key),
+            // Which episode each file is can still change; what's ripped can't.
+            KeyCode::Char('a') | KeyCode::Enter
+                if matches!(job.stage(), Stage::Confirm | Stage::Match) =>
+            {
+                self.popup = Some(Popup::Approve { replace: false });
+            }
+            key if job.stage() == Stage::Confirm => {
+                return self.assign_key(&job, MediaKind::Show, key);
+            }
             _ => {}
         }
         vec![]
@@ -508,7 +525,7 @@ fn free_episode(job: &Job, season: u16) -> u16 {
 #[cfg(test)]
 pub mod tests {
     use linedrive_api::{
-        Activity, Decision, Disc, DiscKind, Drive, DriveState, Episode, Media, TitleState,
+        Activity, Check, Decision, Disc, DiscKind, Drive, DriveState, Episode, Media, TitleState,
     };
 
     use super::*;
@@ -529,7 +546,8 @@ pub mod tests {
             sure: index != 2,
             state: TitleState::Pending,
             error: None,
-            file: None,
+            rip: None,
+            encode: None,
             filed: None,
         }
     }
@@ -578,6 +596,7 @@ pub mod tests {
             notes: vec!["Some episode numbers are guesses (marked ?). Check them.".into()],
             candidates: vec![],
             decision: Decision::Review,
+            check: Check::NotNeeded,
             keep_original: false,
             replace: false,
             titles: vec![
@@ -729,6 +748,28 @@ pub mod tests {
         let mut app = app();
         assert_eq!(press(&mut app, "j\n x+a\n"), []);
         assert_eq!(press(&mut app, "cy"), [Request::Cancel { job: 6 }]);
+    }
+
+    #[test]
+    fn episodes_can_be_put_right_before_filing() {
+        let mut app = app();
+        let job = &mut app.snapshot.as_mut().unwrap().jobs[0];
+        job.decision = Decision::Approved;
+        job.check = Check::Confirm;
+        for t in &mut job.titles {
+            t.state = TitleState::Encoded;
+        }
+        assert_eq!(press(&mut app, "\n+"), [assign(1, episode(2))]);
+        // The disc is done with, so what it is can't change.
+        assert_eq!(press(&mut app, "sSne"), []);
+        assert!(app.popup.is_none());
+        assert_eq!(
+            press(&mut app, "ay"),
+            [Request::Approve {
+                job: 7,
+                replace: false
+            }]
+        );
     }
 
     #[test]

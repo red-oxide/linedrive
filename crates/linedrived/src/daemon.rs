@@ -20,19 +20,21 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use linedrive_api::{
-    Activity, Assignment, Candidate, Decision, Disc, Drive as DriveInfo, DriveState, Failure, Job,
-    Media, MediaKind, Request, Response, Snapshot, Stage, Title, TitleState,
+    Activity, Assignment, Candidate, Check, Decision, Disc, Drive as DriveInfo, DriveState,
+    Failure, Job, Media, MediaKind, Request, Response, Snapshot, Stage, Staged, Title, TitleState,
 };
 use tracing::{error, info, warn};
 
 use crate::{
     config::Config,
+    dialogue::{self, Matcher},
     discdb::Index,
     drive::{Drive, Tray},
     guess, library, makemkv,
     notify::Notifier,
     process::{self, Cancelled},
     store::Store,
+    subtitles::{OutOfDownloads, Session, Subtitles},
     tmdb::Tmdb,
 };
 
@@ -56,6 +58,7 @@ pub struct Daemon {
     config: Config,
     index: Index,
     tmdb: Option<Tmdb>,
+    subtitles: Option<Subtitles>,
     notifier: Notifier,
     store: Store,
     state: Mutex<State>,
@@ -116,6 +119,17 @@ impl Daemon {
             .collect();
         Ok(Arc::new(Self {
             tmdb: Tmdb::new(&config.tmdb)?,
+            subtitles: config
+                .listen
+                .as_ref()
+                .map(|listen| {
+                    Subtitles::new(
+                        config.state_dir.join("subtitles"),
+                        &listen.language,
+                        listen.opensubtitles.as_ref(),
+                    )
+                })
+                .transpose()?,
             notifier: Notifier::new(config.ntfy.as_ref())?,
             index,
             store,
@@ -139,6 +153,10 @@ impl Daemon {
         for stage in [Stage::Encode, Stage::File] {
             let daemon = Arc::clone(self);
             thread::spawn(move || daemon.work_loop(stage));
+        }
+        if self.subtitles.is_some() {
+            let daemon = Arc::clone(self);
+            thread::spawn(move || daemon.match_loop());
         }
     }
 
@@ -360,6 +378,7 @@ impl Daemon {
                 notes: identity.notes,
                 candidates: identity.candidates,
                 decision: Decision::Review,
+                check: Check::NotNeeded,
                 replace: false,
                 titles,
             };
@@ -409,7 +428,8 @@ impl Daemon {
                     } else {
                         TitleState::Ripped
                     };
-                    t.file = Some(file);
+                    t.rip = Some(file);
+                    t.encode = None;
                 });
             }
         }
@@ -426,7 +446,7 @@ impl Daemon {
         work: impl FnOnce(&mut dyn FnMut(f32)) -> Result<T>,
     ) -> Option<T> {
         let start = Instant::now();
-        let key = move |a: &Activity| (a.job, a.title) == (job.id, title.index);
+        let key = move |a: &Activity| (a.job, a.title, a.stage) == (job.id, title.index, stage);
         self.lock().activity.push(Activity {
             job: job.id,
             title: title.index,
@@ -487,7 +507,7 @@ impl Daemon {
         title: &Title,
         drive: &Path,
         progress: &mut dyn FnMut(f32),
-    ) -> Result<PathBuf> {
+    ) -> Result<Staged> {
         let folder = self.staging(job.id).join(format!("title-{}", title.index));
         // Whatever an interrupted rip left.
         if folder.exists() {
@@ -540,11 +560,11 @@ impl Daemon {
             .with_context(|| format!("MakeMKV saved nothing: {}", report.last_words()))?;
         process::check_length(&self.config.tools.ffprobe, &file, title.seconds)
             .context("the rip")?;
-        Ok(file)
+        process::settle(&file)
     }
 
-    fn encode(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<PathBuf> {
-        let from = title.file.as_ref().context("its rip is gone")?;
+    fn encode(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<Staged> {
+        let from = title.rip.as_ref().context("its rip is gone")?;
         let to = self
             .staging(job.id)
             .join(format!("title-{}", title.index))
@@ -552,7 +572,7 @@ impl Daemon {
         let mut command = Command::new(&self.config.tools.handbrake);
         command
             .arg("--input")
-            .arg(from)
+            .arg(&from.path)
             .arg("--output")
             .arg(&to)
             .args(["--format", "av_mkv"])
@@ -573,11 +593,15 @@ impl Daemon {
         ensure!(status.success(), "HandBrake failed ({status}); see the log");
         process::check_length(&self.config.tools.ffprobe, &to, title.seconds)
             .context("the encode")?;
-        Ok(to)
+        process::settle(&to)
     }
 
     fn file(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<PathBuf> {
-        let from = title.file.as_ref().context("its file is gone")?;
+        let from = title
+            .encode
+            .as_ref()
+            .or(title.rip.as_ref())
+            .context("its file is gone")?;
         let media = job.media.as_ref().context("nobody said what it is")?;
         let to = library::destination(&self.config.library, &self.config.names, media, title)
             .context("that name can't be used")?;
@@ -587,7 +611,7 @@ impl Daemon {
         };
         library::deliver(
             root,
-            from,
+            &from.path,
             &to,
             job.replace,
             &|| !self.approved(job.id),
@@ -611,6 +635,10 @@ impl Daemon {
                     .jobs
                     .values()
                     .filter(|j| j.decision == Decision::Approved)
+                    // Files are named once their numbers are settled.
+                    .filter(|j| {
+                        stage != Stage::File || !matches!(j.check, Check::Waiting | Check::Confirm)
+                    })
                     .find_map(|job| {
                         let title = job.wanted().find(|t| {
                             t.state == ready
@@ -626,12 +654,15 @@ impl Daemon {
                 drop(self.changed.wait_timeout(state, self.poll));
                 continue;
             };
+            if self.step_back(&job, &title) {
+                continue;
+            }
             if stage == Stage::Encode {
                 let result = self.step(&job, &title, stage, |p| self.encode(&job, &title, p));
                 if let Some(file) = result {
                     self.update_title(job.id, title.index, |t| {
                         t.state = TitleState::Encoded;
-                        t.file = Some(file);
+                        t.encode = Some(file);
                     });
                 }
             } else {
@@ -643,10 +674,292 @@ impl Daemon {
         }
     }
 
+    /// If what a title's next step needs is gone or damaged, puts the title
+    /// back to the last step that's still good, and returns true.
+    fn step_back(&self, job: &Job, title: &Title) -> bool {
+        let whole = |file: &Option<Staged>| file.as_ref().is_some_and(process::is_whole);
+        let needed = if title.encode.is_some() {
+            &title.encode
+        } else {
+            &title.rip
+        };
+        if whole(needed) {
+            return false;
+        }
+        let rip = whole(&title.rip);
+        self.update_title(job.id, title.index, |t| {
+            t.encode = None;
+            t.error = None;
+            if rip {
+                t.state = TitleState::Ripped;
+            } else {
+                t.state = TitleState::Pending;
+                t.rip = None;
+            }
+        });
+        let message = if rip {
+            format!(
+                "title {}'s encode was damaged; encoding it again",
+                title.index
+            )
+        } else {
+            format!(
+                "title {}'s rip was damaged; put the disc in to rip it again",
+                title.index
+            )
+        };
+        self.notifier.send(&job.name(), &message);
+        true
+    }
+
+    // ---- Telling episodes apart ------------------------------------------
+
+    /// Listens to jobs whose episode numbers are guesses, once ripped.
+    fn match_loop(&self) {
+        loop {
+            let next = {
+                let state = self.lock();
+                state
+                    .jobs
+                    .values()
+                    .find(|j| {
+                        j.decision == Decision::Approved
+                            && j.check == Check::Waiting
+                            && j.stage() != Stage::Rip
+                    })
+                    .cloned()
+            };
+            let Some(job) = next else {
+                let state = self.lock();
+                drop(self.changed.wait_timeout(state, self.poll));
+                continue;
+            };
+            let result = self.match_episodes(&job);
+            self.lock()
+                .activity
+                .retain(|a| (a.job, a.stage) != (job.id, Stage::Match));
+            if !self.still_matching(job.id) {
+                // Cancelled, or someone took the numbers as they were.
+                if !self.approved(job.id) {
+                    self.clean_up(job.id);
+                }
+                continue;
+            }
+            let (titles, notes) = result.unwrap_or_else(|e| {
+                let note = format!("Couldn't check the episodes by listening: {e:#}");
+                (job.titles.clone(), vec![note])
+            });
+            let settled = notes.is_empty();
+            let result = self.update(job.id, |job| {
+                for t in &mut job.titles {
+                    if let Some(found) = titles.iter().find(|f| f.index == t.index) {
+                        t.assignment = found.assignment.clone();
+                        t.sure = found.sure;
+                    }
+                }
+                job.notes = notes;
+                job.check = if settled {
+                    Check::Settled
+                } else {
+                    Check::Confirm
+                };
+                Ok(())
+            });
+            match result {
+                Ok(()) if settled => {
+                    info!("job {}: what's said fits the episode numbers", job.id);
+                }
+                Ok(()) => self
+                    .notifier
+                    .send(&job.name(), "check the episode numbers before it's filed"),
+                Err(e) => warn!("{e:#}"),
+            }
+        }
+    }
+
+    fn still_matching(&self, id: u32) -> bool {
+        self.lock()
+            .jobs
+            .get(&id)
+            .is_some_and(|j| j.decision == Decision::Approved && j.check == Check::Waiting)
+    }
+
+    /// Listens to a job's episodes. Returns its titles with their numbers put
+    /// right, and what to check; nothing to check if they were right.
+    fn match_episodes(&self, job: &Job) -> Result<(Vec<Title>, Vec<String>)> {
+        let (Some(listen), Some(subtitles)) = (&self.config.listen, &self.subtitles) else {
+            bail!("listening isn't set up");
+        };
+        let media = job.media.as_ref().context("nobody said what it is")?;
+        let cancelled = || !self.still_matching(job.id);
+        let mut titles = job.titles.clone();
+        // Each episode title, with its season, first number, and how many
+        // episodes it holds.
+        let mut episodes: Vec<(usize, u16, u16, u16)> = titles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| match t.assignment {
+                Assignment::Episode {
+                    season,
+                    number,
+                    last,
+                } => Some((i, season, number, last.map_or(1, |l| l - number + 1))),
+                _ => None,
+            })
+            .collect();
+        episodes.sort_by_key(|e| e.2);
+        let &(_, season, lowest, _) = episodes.first().context("it has no episodes")?;
+        ensure!(
+            episodes.iter().all(|e| e.1 == season),
+            "it holds more than one season"
+        );
+        let highest = episodes
+            .iter()
+            .map(|e| e.2 + e.3 - 1)
+            .max()
+            .unwrap_or(lowest);
+
+        let mut log = self.store.log(job.id)?;
+        let mut transcripts = Vec::new();
+        for (done, &(i, _, _, parts)) in episodes.iter().enumerate() {
+            {
+                let mut state = self.lock();
+                state
+                    .activity
+                    .retain(|a| (a.job, a.stage) != (job.id, Stage::Match));
+                state.activity.push(Activity {
+                    job: job.id,
+                    title: titles[i].index,
+                    stage: Stage::Match,
+                    percent: done as f32 / episodes.len() as f32 * 100.0,
+                    eta_seconds: None,
+                });
+            }
+            transcripts.push(dialogue::transcribe(
+                &self.config,
+                &listen.model,
+                &listen.language,
+                &titles[i],
+                parts.into(),
+                &mut log,
+                &cancelled,
+            )?);
+        }
+
+        // Compare with the episodes it's thought to hold, then its neighbors,
+        // nearest first. Downloads are scarce, so stop as soon as it's clear.
+        let mut candidates: Vec<u16> = if media.season == Some(season) && !media.episodes.is_empty()
+        {
+            media.episodes.iter().map(|e| e.number).collect()
+        } else {
+            (1..=highest.saturating_add(6)).collect()
+        };
+        let away = |n: u16| lowest.saturating_sub(n).max(n.saturating_sub(highest));
+        candidates.sort_by_key(|&n| (away(n), n));
+        let mut allowed = episodes.len() + 8;
+        let mut matcher = Matcher::new(&transcripts);
+        let mut session = Session::default();
+        let mut found = vec![None; episodes.len()];
+        let mut trouble = None;
+        let mut compared = 0;
+        for number in candidates {
+            // Every number it's thought to hold is compared before any match
+            // is believed, so a near miss has its rival there.
+            if away(number) > 0 && found.iter().all(Option::is_some) {
+                break;
+            }
+            if cancelled() {
+                return Err(Cancelled.into());
+            }
+            if subtitles.costs(media, season, number) {
+                if allowed == 0 {
+                    break;
+                }
+                allowed -= 1;
+            }
+            match subtitles.get(&mut session, media, season, number) {
+                Ok(Some(text)) => {
+                    matcher.add_episode(number, &text);
+                    compared += 1;
+                    found = matcher.matches();
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let out = e.is::<OutOfDownloads>();
+                    trouble = Some(format!("{e:#}."));
+                    if out || compared == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut notes = Vec::new();
+        let mut changed = Vec::new();
+        // Titles that couldn't be placed keep their number unless another was
+        // matched to it; then they get one that's free.
+        let mut free: Vec<u16> = episodes.iter().map(|e| e.2).collect();
+        free.retain(|n| !found.contains(&Some(*n)));
+        let mut numbers = found.clone();
+        for keep in [true, false] {
+            for (e, number) in episodes.iter().zip(&mut numbers) {
+                if number.is_some() || (keep && !free.contains(&e.2)) {
+                    continue;
+                }
+                let pick = if keep {
+                    Some(e.2)
+                } else {
+                    free.first().copied()
+                };
+                free.retain(|n| Some(*n) != pick);
+                *number = pick;
+            }
+        }
+        for ((&(i, _, before, parts), found), number) in episodes.iter().zip(&found).zip(numbers) {
+            let title = &mut titles[i];
+            let number = number.unwrap_or(before);
+            title.sure = found.is_some();
+            title.assignment = Assignment::Episode {
+                season,
+                number,
+                last: (parts > 1).then(|| number + parts - 1),
+            };
+            if number != before {
+                changed.push(format!("title {} from {before} to {number}", title.index));
+            }
+        }
+        if !changed.is_empty() {
+            notes.push(format!(
+                "Listening changed the episode of {}.",
+                changed.join(", ")
+            ));
+        }
+        let unsure = found.iter().filter(|f| f.is_none()).count();
+        if unsure > 0 {
+            notes.push(if compared == 0 {
+                "There were no subtitles to compare with.".to_owned()
+            } else {
+                format!("Listening couldn't place {unsure} of them (marked ?).")
+            });
+            notes.extend(trouble);
+        }
+        Ok((titles, notes))
+    }
+
+    /// Whether to listen to a job's episodes: some numbers are only guesses,
+    /// and it's set up to.
+    fn wants_check(&self, job: &Job) -> bool {
+        self.subtitles.is_some()
+            && job
+                .wanted()
+                .any(|t| !t.sure && matches!(t.assignment, Assignment::Episode { .. }))
+    }
+
     fn filed(&self, id: u32, index: u32, path: PathBuf) {
         self.update_title(id, index, |t| {
             t.state = TitleState::Filed;
-            t.file = None;
+            t.rip = None;
+            t.encode = None;
             t.filed = Some(path);
         });
         _ = fs::remove_dir_all(self.staging(id).join(format!("title-{index}")));
@@ -921,15 +1234,26 @@ impl Daemon {
                 job,
                 title,
                 assignment,
-            } => self.review(job, |job| {
+            } => self.update(job, |job| {
+                let stage = job.stage();
+                ensure!(
+                    matches!(stage, Stage::Review | Stage::Confirm),
+                    "job {} isn't in review any more",
+                    job.id
+                );
                 let title = job
                     .titles
                     .iter_mut()
                     .find(|t| t.index == title)
                     .with_context(|| format!("there's no title {title}"))?;
+                ensure!(
+                    stage == Stage::Review || title.state != TitleState::Pending,
+                    "title {} wasn't ripped",
+                    title.index
+                );
                 title.assignment = assignment;
                 title.sure = true;
-                Ok(())
+                Ok(Response::Ok)
             }),
             Request::KeepOriginal { job, keep } => {
                 let kind = self.job(job)?.disc.kind;
@@ -946,14 +1270,40 @@ impl Daemon {
             Request::Approve { job: id, replace } => {
                 let checked = self.job(id)?;
                 library::check(&self.config.library, &self.config.names, &checked, replace)?;
+                if checked.decision == Decision::Approved {
+                    self.update(id, |job| {
+                        ensure!(
+                            matches!(job.check, Check::Waiting | Check::Confirm),
+                            "job {id} isn't waiting to be approved"
+                        );
+                        let same = |t: (&Title, &Title)| t.0.assignment == t.1.assignment;
+                        ensure!(
+                            job.titles.iter().zip(&checked.titles).all(same),
+                            "job {id} just changed; look again"
+                        );
+                        job.check = Check::Settled;
+                        job.replace |= replace;
+                        job.notes.clear();
+                        Ok(())
+                    })?;
+                    return Ok(Response::Ok);
+                }
+                let listen = self.wants_check(&checked);
                 self.review(id, |job| {
                     ensure!(*job == checked, "job {id} just changed; look again");
                     job.decision = Decision::Approved;
+                    job.check = if listen {
+                        Check::Waiting
+                    } else {
+                        Check::NotNeeded
+                    };
                     job.replace = replace;
                     Ok(())
                 })
             }
-            Request::Retry { job } => {
+            Request::Retry { job, rip } => {
+                let busy = self.lock().activity.iter().any(|a| a.job == job);
+                ensure!(!rip || !busy, "job {job} is busy; try once it stops");
                 self.update(job, |job| {
                     if job.decision == Decision::Cancelled {
                         job.decision = Decision::Review;
@@ -961,7 +1311,11 @@ impl Daemon {
                     }
                     ensure!(job.failure().is_some(), "nothing in job {} failed", job.id);
                     for title in &mut job.titles {
-                        title.error = None;
+                        if title.error.take().is_some() && rip {
+                            title.state = TitleState::Pending;
+                            title.rip = None;
+                            title.encode = None;
+                        }
                     }
                     Ok(())
                 })?;
@@ -976,7 +1330,8 @@ impl Daemon {
                     job.decision = Decision::Cancelled;
                     for title in &mut job.titles {
                         title.error = None;
-                        title.file = None;
+                        title.rip = None;
+                        title.encode = None;
                         if title.state != TitleState::Filed {
                             title.state = TitleState::Pending;
                         }
