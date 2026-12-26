@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+# SPDX-License-Identifier: GPL-3.0-only
+
+# linedrived's configuration, with every key. Commented ones show the default.
+# On NixOS, services.linedrive writes this for you.
+
+# socket = "/run/linedrive/linedrive.sock"
+staging_dir = "/var/lib/linedrive/staging"
+state_dir   = "/var/lib/linedrive"
+
+# drives            = ["/dev/sr0"]
+# min_title_seconds = 300
+# stall_minutes     = 15
+# eject             = true
+
+# Known discs, from TheDiscDb (data/discs.tsv in the repository).
+# disc_index = "/usr/share/linedrive/discs.tsv"
+
+[library]
+movies = "/srv/media/Movies"
+shows  = "/srv/media/TV Shows"
+
+# Looked up on PATH unless given as a path.
+# [tools]
+# makemkvcon = "makemkvcon"
+# handbrake  = "HandBrakeCLI"
+# ffprobe    = "ffprobe"
+
+[makemkv]
+# key_file = "/run/secrets/makemkv-key"
+
+# HandBrakeCLI arguments for each kind of disc. An empty list keeps MakeMKV's
+# lossless copy, which is the default for 4K discs.
+[encode]
+# dvd = ["--encoder", "qsv_av1_10bit", "--quality", "30", "--all-audio", "--aencoder", "copy"]
+uhd = []
+
+[tmdb]
+# key_file = "/run/secrets/tmdb-key"
+# language = "en-US"
+
+# Tells you when a disc is ready to check, done, or failed.
+# [ntfy]
+# url        = "https://ntfy.example.org/discs"
+# token_file = "/run/secrets/ntfy-token"

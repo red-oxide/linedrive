@@ -1,0 +1,245 @@
+# SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+# SPDX-License-Identifier: GPL-3.0-only
+
+# services.linedrive: the daemon, and its client on everyone's PATH.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config.services.linedrive;
+  toml = pkgs.formats.toml { };
+  configFile = toml.generate "linedrive.toml" cfg.settings;
+
+  stateDir = "/var/lib/linedrive";
+  # Where systemd puts this service's credentials.
+  credential = name: "/run/credentials/linedrive.service/${name}";
+  secrets = lib.filterAttrs (_: file: file != null) {
+    makemkv = cfg.makemkvKeyFile;
+    tmdb = cfg.tmdbKeyFile;
+    ntfy = cfg.ntfy.tokenFile;
+  };
+
+  # A string rather than a path, so a secret isn't copied into the store.
+  secretOption =
+    description:
+    mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      inherit description;
+    };
+in
+{
+  options.services.linedrive = {
+    enable = lib.mkEnableOption "linedrive, which rips discs and files them for Jellyfin";
+
+    package = mkOption {
+      type = types.package;
+      description = "linedrive to run.";
+    };
+
+    makemkvPackage = mkOption {
+      type = types.package;
+      default = pkgs.makemkv;
+      defaultText = lib.literalExpression "pkgs.makemkv";
+      description = "MakeMKV (unfree). Old releases stop working, so keep it current.";
+    };
+
+    handbrakePackage = mkOption {
+      type = types.package;
+      default = pkgs.handbrake;
+      defaultText = lib.literalExpression "HandBrake with Intel QSV on x86_64, else pkgs.handbrake";
+      description = ''
+        HandBrake for encoding. QSV also needs the GPU runtime:
+        `hardware.graphics.extraPackages = [ pkgs.vpl-gpu-rt ]`.
+      '';
+    };
+
+    user = mkOption {
+      type = types.str;
+      default = "linedrive";
+      description = ''
+        User to run as, which owns the files in the library. Created if left
+        as `linedrive`.
+      '';
+    };
+
+    group = mkOption {
+      type = types.str;
+      default = "linedrive";
+      description = ''
+        Group to run as. Its members can use the client. Created if left as
+        `linedrive`.
+      '';
+    };
+
+    drives = mkOption {
+      type = types.nonEmptyListOf types.str;
+      default = [ "/dev/sr0" ];
+      description = "Optical drives to watch.";
+    };
+
+    library = {
+      movies = mkOption {
+        type = types.str;
+        example = "/mnt/media/Movies";
+        description = "Jellyfin's movie folder. It has to exist: linedrive won't make it.";
+      };
+      shows = mkOption {
+        type = types.str;
+        example = "/mnt/media/TV Shows";
+        description = "Jellyfin's show folder. It has to exist: linedrive won't make it.";
+      };
+    };
+
+    makemkvKeyFile = secretOption "File holding MakeMKV's registration or beta key.";
+    tmdbKeyFile = secretOption "File holding a TMDb API key or read access token.";
+
+    ntfy = {
+      url = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://ntfy.example.org/discs";
+        description = "ntfy topic to tell when a disc is ready to check, done, or failed.";
+      };
+      tokenFile = secretOption "File holding an ntfy access token.";
+    };
+
+    encode = lib.genAttrs [ "dvd" "bluray" "uhd" ] (
+      kind:
+      mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        example = [
+          "--encoder"
+          "qsv_av1_10bit"
+          "--quality"
+          "28"
+          "--all-audio"
+          "--aencoder"
+          "copy"
+        ];
+        description = ''
+          HandBrakeCLI arguments for ${kind} discs. An empty list keeps
+          MakeMKV's lossless copy. Null is linedrive's default: AV1 on the
+          CPU, or for uhd the lossless copy.
+        '';
+      }
+    );
+
+    settings = mkOption {
+      inherit (toml) type;
+      default = { };
+      example = {
+        stall_minutes = 30;
+        staging_dir = "/scratch/linedrive";
+      };
+      description = "Further settings; see contrib/linedrive.toml.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.ntfy.tokenFile == null || cfg.ntfy.url != null;
+        message = "services.linedrive.ntfy.tokenFile needs services.linedrive.ntfy.url.";
+      }
+    ];
+
+    services.linedrive.settings = {
+      inherit (cfg) drives library;
+      state_dir = stateDir;
+      staging_dir = lib.mkDefault "${stateDir}/staging";
+      disc_index = lib.mkDefault "${cfg.package}/share/linedrive/discs.tsv";
+      tools = {
+        makemkvcon = lib.getExe' cfg.makemkvPackage "makemkvcon";
+        handbrake = lib.getExe' cfg.handbrakePackage "HandBrakeCLI";
+        ffprobe = lib.getExe' pkgs.ffmpeg-headless "ffprobe";
+      };
+      encode = lib.filterAttrs (_: args: args != null) cfg.encode;
+      makemkv = lib.mkIf (cfg.makemkvKeyFile != null) { key_file = credential "makemkv"; };
+      tmdb = lib.mkIf (cfg.tmdbKeyFile != null) { key_file = credential "tmdb"; };
+      ntfy = lib.mkIf (cfg.ntfy.url != null) (
+        {
+          inherit (cfg.ntfy) url;
+        }
+        // lib.optionalAttrs (cfg.ntfy.tokenFile != null) { token_file = credential "ntfy"; }
+      );
+    };
+
+    environment.systemPackages = [ cfg.package ];
+
+    users.users = lib.mkIf (cfg.user == "linedrive") {
+      linedrive = {
+        isSystemUser = true;
+        inherit (cfg) group;
+      };
+    };
+    users.groups = lib.mkIf (cfg.group == "linedrive") { linedrive = { }; };
+
+    # MakeMKV talks to drives through /dev/sg*.
+    boot.kernelModules = [ "sg" ];
+
+    systemd.services.linedrive = {
+      description = "linedrive disc ripper";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      # MakeMKV keeps its settings in ~/.MakeMKV.
+      environment.HOME = stateDir;
+
+      serviceConfig = {
+        Type = "notify";
+        ExecStart = "${lib.getExe' cfg.package "linedrived"} --config ${configFile}";
+        LoadCredential = lib.mapAttrsToList (name: file: "${name}:${file}") secrets;
+        Restart = "on-failure";
+        RestartSec = 5;
+
+        User = cfg.user;
+        Group = cfg.group;
+        # The drives, and the GPU for encoding.
+        SupplementaryGroups = [
+          "cdrom"
+          "render"
+          "video"
+        ];
+        StateDirectory = "linedrive";
+        StateDirectoryMode = "0750";
+        RuntimeDirectory = "linedrive";
+        RuntimeDirectoryMode = "0750";
+
+        # Encoding is hours of work nobody is waiting on.
+        Nice = 10;
+        IOSchedulingClass = "idle";
+
+        CapabilityBoundingSet = "";
+        DevicePolicy = "closed";
+        DeviceAllow = [
+          "block-sr rw"
+          "char-sg rw"
+          "char-drm rw"
+        ];
+        LockPersonality = true;
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectControlGroups = true;
+        ProtectHome = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        # Not "strict": that needs the library in ReadWritePaths, and a
+        # network share that's away would then keep the service from starting.
+        ProtectSystem = "full";
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+      };
+    };
+  };
+}

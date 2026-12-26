@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+# SPDX-License-Identifier: GPL-3.0-only
+
+# Licensing for files that cannot carry a header. See https://reuse.software.
+version = 1
+
+[[annotations]]
+SPDX-FileCopyrightText  = "2026 Chris Palmer <chris@red-oxide.org>"
+SPDX-License-Identifier = "GPL-3.0-only"
+path                    = [".tack/.gitignore", ".tack/pins.lock.json", "Cargo.lock"]
+
+# tack's vendored resolver (`tack init` writes it; its header carries only the
+# license).
+[[annotations]]
+SPDX-FileCopyrightText  = "The tack contributors <https://github.com/manic-systems/tack>"
+SPDX-License-Identifier = "EUPL-1.2"
+path                    = ".tack/default.nix"
+precedence              = "aggregate"
+
+# Known discs, condensed from TheDiscDb by `linedrived index`.
+[[annotations]]
+SPDX-FileCopyrightText  = "2021 Luke Foust and TheDiscDb contributors <https://github.com/TheDiscDb/data>"
+SPDX-License-Identifier = "MIT"
+path                    = "data/discs.tsv"

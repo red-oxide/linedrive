@@ -1,0 +1,467 @@
+// SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Whole jobs, with shell scripts standing in for MakeMKV, HandBrake and
+//! ffprobe, and a drive that's a variable.
+
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+
+struct FakeDrive(PathBuf, Arc<Mutex<Tray>>);
+
+impl Drive for FakeDrive {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn tray(&self) -> Result<Tray> {
+        Ok(*self.1.lock().unwrap())
+    }
+    fn eject(&self) -> Result<()> {
+        *self.1.lock().unwrap() = Tray::Empty;
+        Ok(())
+    }
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    tray: Arc<Mutex<Tray>>,
+    daemon: Arc<Daemon>,
+}
+
+/// Prints the disc in `disc.txt`. Ripping writes the title's length to a
+/// file, which is what the fake ffprobe reads back.
+const MAKEMKV: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$@" >> "$here/calls"
+case "$*" in
+*" info "*) cat "$here/disc.txt" ;;
+*" mkv "*)
+    for last; do prev=$index; index=$out; out=$last; done
+    [ -e "$here/hang" ] && sleep 60
+    if [ -e "$here/scratched-$index" ]; then
+        echo 'MSG:5003,0,2,"Failed to save title","x","y"'
+        exit 0
+    fi
+    echo 'PRGV:100,32768,65536'
+    cat "$here/length-$index" > "$out/x_t0$index.mkv"
+    ;;
+esac
+"#;
+
+const HANDBRAKE: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+[ -e "$here/no-gpu" ] && exit 3
+printf 'Encoding: task 1 of 1, 50.00 %%\r'
+if [ -e "$here/short" ]; then echo 10 > "$4"; else cat "$2" > "$4"; fi
+"#;
+
+const FFPROBE: &str = "#!/bin/sh\nfor f; do :; done\ncat \"$f\"\n";
+
+/// Three episodes and an extra, on disc 1 of season 2.
+const SHOW: &str = r#"CINFO:1,6206,"DVD disc"
+CINFO:32,0,"SOME_SHOW_S2_D1"
+TINFO:0,9,0,"0:42:00"
+TINFO:0,11,0,"1000"
+TINFO:0,16,0,"01"
+TINFO:1,9,0,"0:43:00"
+TINFO:1,11,0,"1001"
+TINFO:1,16,0,"02"
+TINFO:2,9,0,"0:42:30"
+TINFO:2,11,0,"1002"
+TINFO:2,16,0,"03"
+TINFO:3,9,0,"0:06:00"
+TINFO:3,11,0,"50"
+TINFO:3,16,0,"04"
+"#;
+
+impl Rig {
+    fn new(settings: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for (name, script) in [
+            ("makemkvcon", MAKEMKV),
+            ("HandBrakeCLI", HANDBRAKE),
+            ("ffprobe", FFPROBE),
+        ] {
+            fs::write(at(name), script).unwrap();
+            fs::set_permissions(at(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(at("disc.txt"), SHOW).unwrap();
+        for (index, seconds) in [2520, 2580, 2550, 360].iter().enumerate() {
+            fs::write(at(&format!("length-{index}")), seconds.to_string()).unwrap();
+        }
+        fs::create_dir(at("Movies")).unwrap();
+        fs::create_dir(at("Shows")).unwrap();
+        let tray = Arc::new(Mutex::new(Tray::Empty));
+        let daemon = Self::boot(dir.path(), settings, &tray);
+        Self { dir, tray, daemon }
+    }
+
+    fn boot(dir: &Path, settings: &str, tray: &Arc<Mutex<Tray>>) -> Arc<Daemon> {
+        let d = dir.display();
+        let config: Config = toml::from_str(&format!(
+            "state_dir='{d}/state'\nstaging_dir='{d}/staging'\ndrives=['/dev/fake']\n{settings}\n\
+             [library]\nmovies='{d}/Movies'\nshows='{d}/Shows'\n\
+             [tools]\nmakemkvcon='{d}/makemkvcon'\nhandbrake='{d}/HandBrakeCLI'\nffprobe='{d}/ffprobe'\n"
+        ))
+        .unwrap();
+        let daemon = Daemon::new(config, Duration::from_millis(20)).unwrap();
+        daemon.start(vec![Box::new(FakeDrive("/dev/fake".into(), tray.clone()))]);
+        daemon
+    }
+
+    fn touch(&self, name: &str) {
+        fs::write(self.dir.path().join(name), "").unwrap();
+    }
+
+    fn untouch(&self, name: &str) {
+        fs::remove_file(self.dir.path().join(name)).unwrap();
+    }
+
+    fn insert(&self) {
+        *self.tray.lock().unwrap() = Tray::Disc;
+    }
+
+    fn wait(&self, what: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let snapshot = self.daemon.snapshot();
+            if done(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what} never came: {snapshot:#?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_stage(&self, id: u32, stage: Stage) -> Job {
+        self.wait(stage.label(), |s| {
+            s.jobs.iter().any(|j| j.id == id && j.stage() == stage)
+        });
+        self.daemon.job(id).unwrap()
+    }
+
+    fn wait_failure(&self, id: u32) -> Failure {
+        self.wait("failure", |s| {
+            s.activity.is_empty() && s.jobs.iter().any(|j| j.id == id && j.failure().is_some())
+        });
+        self.daemon.job(id).unwrap().failure().unwrap().clone()
+    }
+
+    fn ok(&self, request: Request) {
+        assert_eq!(self.daemon.answer(request), Response::Ok);
+    }
+
+    fn error(&self, request: Request) -> String {
+        match self.daemon.answer(request) {
+            Response::Error(e) => e,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn approve(&self) {
+        self.ok(Request::Approve {
+            job: 1,
+            replace: false,
+        });
+    }
+
+    fn library(&self) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    out.push(path.strip_prefix(root).unwrap().display().to_string());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for root in ["Movies", "Shows"] {
+            walk(self.dir.path(), &self.dir.path().join(root), &mut out);
+        }
+        out.sort();
+        out
+    }
+}
+
+#[test]
+fn nothing_is_ripped_before_approval_and_then_everything_is_filed() {
+    let rig = Rig::new("");
+    rig.insert();
+    let job = rig.wait_stage(1, Stage::Review);
+    assert_eq!(job.name(), "Some Show, season 2");
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        !fs::read_to_string(rig.dir.path().join("calls"))
+            .unwrap()
+            .contains(" mkv ")
+    );
+
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(
+        rig.library(),
+        [
+            "Shows/Some Show/Season 02/Some Show S02E01.mkv",
+            "Shows/Some Show/Season 02/Some Show S02E02.mkv",
+            "Shows/Some Show/Season 02/Some Show S02E03.mkv",
+        ]
+    );
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig.wait("clean staging", |_| !rig.daemon.staging(1).exists());
+
+    // The same disc again is a new job that says so.
+    rig.insert();
+    let again = rig.wait_stage(2, Stage::Review);
+    assert!(again.notes[0].contains("as job 1"));
+    assert!(
+        rig.error(Request::Approve {
+            job: 2,
+            replace: false
+        })
+        .contains("already in the library")
+    );
+}
+
+#[test]
+fn a_bad_title_keeps_the_disc_and_only_it_is_ripped_again() {
+    let rig = Rig::new("");
+    rig.touch("scratched-1");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    let failure = rig.wait_failure(1);
+    assert_eq!(failure.stage, Stage::Rip);
+    rig.wait("the others", |_| rig.library().len() == 2);
+    assert_eq!(*rig.tray.lock().unwrap(), Tray::Disc);
+
+    rig.untouch("scratched-1");
+    fs::write(rig.dir.path().join("calls"), "").unwrap();
+    rig.ok(Request::Retry { job: 1 });
+    rig.wait_stage(1, Stage::Done);
+    let calls = fs::read_to_string(rig.dir.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+}
+
+#[test]
+fn a_failed_encode_is_retried_without_the_disc() {
+    let rig = Rig::new("");
+    rig.touch("no-gpu");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("eject", |s| s.drives[0].state == DriveState::Empty);
+    assert_eq!(rig.wait_failure(1).stage, Stage::Encode);
+    rig.untouch("no-gpu");
+    rig.ok(Request::Retry { job: 1 });
+    rig.wait_stage(1, Stage::Done);
+}
+
+#[test]
+fn an_encode_that_stops_early_is_caught() {
+    let rig = Rig::new("");
+    rig.touch("short");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    let failure = rig.wait_failure(1);
+    assert!(
+        failure.message.contains("0:10 long but should be"),
+        "{failure:?}"
+    );
+    assert!(rig.library().is_empty());
+}
+
+#[test]
+fn a_missing_library_is_not_made_and_is_tried_again_later() {
+    let rig = Rig::new("");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    fs::remove_dir(rig.dir.path().join("Shows")).unwrap();
+    rig.approve();
+    let failure = rig.wait_failure(1);
+    assert_eq!(failure.stage, Stage::File);
+    assert!(failure.retry_at.is_some());
+    fs::create_dir(rig.dir.path().join("Shows")).unwrap();
+    rig.ok(Request::Retry { job: 1 });
+    rig.wait_stage(1, Stage::Done);
+}
+
+#[test]
+fn a_restart_picks_up_where_it_stopped() {
+    let mut rig = Rig::new("");
+    rig.touch("no-gpu");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("eject", |s| s.drives[0].state == DriveState::Empty);
+    rig.wait_failure(1);
+    rig.untouch("no-gpu");
+
+    // A second daemon on the same state, as after a crash.
+    let empty = Arc::new(Mutex::new(Tray::Empty));
+    rig.daemon = Rig::boot(rig.dir.path(), "", &empty);
+    rig.ok(Request::Retry { job: 1 });
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(rig.library().len(), 3);
+}
+
+#[test]
+fn cancelling_stops_the_rip_ejects_and_cleans_up() {
+    let rig = Rig::new("");
+    rig.touch("hang");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("ripping", |s| !s.activity.is_empty());
+    assert!(rig.error(Request::Eject { drive: None }).contains("cancel"));
+    rig.ok(Request::Cancel { job: 1 });
+    rig.wait("empty tray", |s| {
+        s.activity.is_empty() && s.drives[0].state == DriveState::Empty
+    });
+    rig.wait("clean staging", |_| !rig.daemon.staging(1).exists());
+    rig.ok(Request::Remove { job: 1 });
+    assert!(rig.daemon.snapshot().jobs.is_empty());
+}
+
+#[test]
+fn a_review_can_be_corrected() {
+    let rig = Rig::new("");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    let identify = |kind, season, first_episode| Request::Identify {
+        job: 1,
+        kind,
+        tmdb: None,
+        title: Some("Right Show".into()),
+        year: Some(2004),
+        season,
+        first_episode,
+    };
+    rig.ok(identify(MediaKind::Show, Some(3), Some(5)));
+    rig.ok(Request::KeepOriginal { job: 1, keep: true });
+    rig.ok(Request::Assign {
+        job: 1,
+        title: 3,
+        assignment: Assignment::Extra {
+            name: "Bloopers".into(),
+        },
+    });
+    rig.ok(Request::Assign {
+        job: 1,
+        title: 1,
+        assignment: Assignment::Episode {
+            season: 3,
+            number: 5,
+            last: None,
+        },
+    });
+    assert!(
+        rig.error(Request::Approve {
+            job: 1,
+            replace: false
+        })
+        .contains("titles 0 and 1 would both be")
+    );
+    rig.ok(Request::Assign {
+        job: 1,
+        title: 1,
+        assignment: Assignment::Skip,
+    });
+    // With no encoder needed, a missing GPU doesn't matter.
+    rig.touch("no-gpu");
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(
+        rig.library(),
+        [
+            "Shows/Right Show (2004)/Season 03/Right Show (2004) S03E05.mkv",
+            "Shows/Right Show (2004)/Season 03/Right Show (2004) S03E07.mkv",
+            "Shows/Right Show (2004)/extras/Bloopers.mkv",
+        ]
+    );
+    assert!(
+        rig.error(identify(MediaKind::Movie, None, None))
+            .contains("isn't in review")
+    );
+}
+
+#[test]
+fn the_second_disc_starts_where_the_first_ended() {
+    let rig = Rig::new("");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    fs::write(rig.dir.path().join("disc.txt"), SHOW.replace("_D1", "_D2")).unwrap();
+    rig.insert();
+    let job = rig.wait_stage(2, Stage::Review);
+    assert_eq!(
+        job.titles[0].assignment,
+        Assignment::Episode {
+            season: 2,
+            number: 4,
+            last: None
+        }
+    );
+}
+
+#[test]
+fn an_unreadable_disc_says_why() {
+    let rig = Rig::new("");
+    fs::write(
+        rig.dir.path().join("disc.txt"),
+        "MSG:5021,260,1,\"This application version is too old\",\"\"\n",
+    )
+    .unwrap();
+    rig.insert();
+    let s = rig.wait("failure", |s| {
+        matches!(s.drives[0].state, DriveState::Failed { .. })
+    });
+    assert!(format!("{:?}", s.drives[0].state).contains("key has expired"));
+    fs::write(rig.dir.path().join("disc.txt"), SHOW).unwrap();
+    rig.ok(Request::Rescan { drive: None });
+    rig.wait_stage(1, Stage::Review);
+}
+
+#[test]
+fn a_known_disc_needs_no_guessing() {
+    let index = tempfile::NamedTempFile::new().unwrap();
+    fs::write(
+        index.path(),
+        "D\tshow\t7\t2004\tSome Show\tSeason 2 Disc 1\n\
+         T\t01\t2520\t1000\t2.3\tThird\nT\t02\t2580\t1001\t2.1\tFirst\n\
+         T\t03\t2550\t1002\t2.2\tSecond\nT\t04\t360\t50\textra\tBloopers\n",
+    )
+    .unwrap();
+    let rig = Rig::new(&format!("disc_index='{}'", index.path().display()));
+    rig.insert();
+    let job = rig.wait_stage(1, Stage::Review);
+    assert!(job.notes[0].starts_with("TheDiscDb knows this disc"));
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(
+        rig.library()[0],
+        "Shows/Some Show (2004)/Season 02/Some Show (2004) S02E01 - First.mkv"
+    );
+}
+
+#[test]
+fn encoder_progress() {
+    assert_eq!(
+        encode_progress("Encoding: task 1 of 1, 31.25 %"),
+        Some(31.25)
+    );
+    assert_eq!(
+        encode_progress("Encoding: task 2 of 2, 50.00 % (97.03 fps, avg 97.03 fps, ETA 00h01m02s)"),
+        Some(75.0)
+    );
+    assert_eq!(encode_progress("Muxing: this may take awhile..."), None);
+}

@@ -1,0 +1,20 @@
+<!--
+SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+SPDX-License-Identifier: GPL-3.0-only
+-->
+
+# Changelog
+
+All notable changes to linedrive. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are
+[calendar versions](https://calver.org/), `YY.MINOR.PATCH`.
+
+## [26.0.0] - Unreleased
+
+### Added
+
+- `linedrived`, which scans, rips, encodes and files DVDs, Blu-rays and 4K
+  Blu-rays, once approved.
+- `linedrive`, a terminal interface and commands for it.
+- An index of known discs from TheDiscDb.
+- `services.linedrive` for NixOS, and HandBrake with Intel QSV.

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+# SPDX-License-Identifier: GPL-3.0-only
+
+[package]
+description            = "Terminal client for linedrived"
+edition.workspace      = true
+license.workspace      = true
+name                   = "linedrive"
+publish.workspace      = true
+repository.workspace   = true
+rust-version.workspace = true
+version.workspace      = true
+
+[dependencies]
+anyhow        = "1.0.104"
+clap          = { version = "4.6.7", features = ["derive", "env"] }
+linedrive-api = { path = "../../crates/linedrive-api" }
+ratatui       = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
+serde_json    = "1.0.154"

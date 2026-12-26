@@ -1,0 +1,105 @@
+<!--
+SPDX-FileCopyrightText: 2026 Chris Palmer <chris@red-oxide.org>
+SPDX-License-Identifier: GPL-3.0-only
+-->
+
+# linedrive
+
+Put a disc in, check what linedrive makes of it, and approve it. It rips the
+disc, encodes it and files it where Jellyfin expects it. Named for what you do
+to a baseball, and for the drive.
+
+It's a daemon (`linedrived`) next to the optical drive and a terminal client
+(`linedrive`). DVDs, Blu-rays and 4K Blu-rays, movies and shows. No CDs.
+
+## What it does
+
+- **Nothing is ripped until you approve it.** You see every title, what it will
+  become, and which parts are guesses.
+- **Knows thousands of discs.** [TheDiscDb](https://github.com/TheDiscDb/data)
+  lists which title is which episode, movie or extra on about 7,500 of them. The
+  list ships with linedrive, so looking a disc up doesn't go online.
+- **Works out the rest.** For other discs it uses the label, TMDb, the disc's own
+  "play all" order, runtimes, and where the previous disc ended.
+- **Never starts over.** Each title's progress is saved after every step. A failed
+  encode is retried without the disc, and a scratched title doesn't cost you the
+  others.
+- **Doesn't get stuck.** A tool that goes silent is stopped, and the error says
+  which one and why.
+- **Checks the results.** HandBrake reports success on a rip that was cut short,
+  so each file's length is compared with the disc's.
+- **Handles the library going away.** Files are copied under a hidden name and
+  then renamed. If the share isn't mounted, it tries again every ten minutes
+  rather than filling the local disk.
+
+## NixOS
+
+Pin `github:red-oxide/linedrive`, import `nixosModules.default`, then:
+
+```nix
+{
+  services.linedrive = {
+    enable = true;
+    library = {
+      movies = "/mnt/media/Movies";
+      shows = "/mnt/media/TV Shows";
+    };
+    makemkvKeyFile = "/run/secrets/makemkv-key";
+    tmdbKeyFile = "/run/secrets/tmdb-key";
+    ntfy.url = "https://ntfy.example.org/discs";
+
+    # AV1 on an Intel Arc GPU, keeping the audio as it is.
+    encode.bluray = [
+      "--encoder" "qsv_av1_10bit"
+      "--quality" "28"
+      "--all-audio"
+      "--aencoder" "copy"
+      "--audio-fallback" "opus"
+      "--all-subtitles"
+      "--markers"
+    ];
+  };
+  hardware.graphics.extraPackages = [ pkgs.vpl-gpu-rt ];
+  users.users.you.extraGroups = [ "linedrive" ];
+}
+```
+
+MakeMKV is unfree, so allow it in nixpkgs. On x86_64 the HandBrake used is built
+with Intel QSV, which nixpkgs leaves out. The options are described in
+[`modules/nixos.nix`](modules/nixos.nix), and every setting in
+[`contrib/linedrive.toml`](contrib/linedrive.toml).
+
+4K discs keep their original video unless you set `encode.uhd`, because encoding
+can lose their HDR. They also need a drive that MakeMKV can read them with.
+
+## Using it
+
+Run `linedrive`, or `ssh -t` to the machine and run it there. `enter` opens a
+job, `a` approves it, and `?` lists the keys. To correct it:
+
+- `s` searches TMDb, and `n` takes a name you type.
+- `S` sets the season and first episode: `3 5` is season 3 from episode 5.
+- `[` and `]` swap episodes, `+` and `-` change the number, `space` skips.
+- `x` files a title as an extra, under its known name if it has one.
+
+`linedrive status`, `approve`, `retry`, `cancel`, `eject` and `log` do the same
+from scripts; `status --json` is for programs.
+
+## How good are the guesses?
+
+Tried against the 3,700 single-season TV discs in TheDiscDb, pretending they
+weren't listed, with the first episode known and runtimes rounded as TMDb does:
+
+- 80% of episodes were right, and 68% of discs were right throughout.
+- Matches not marked `?` were right 97% of the time, but only 3% of episodes get
+  one: most shows' episodes are too alike in length to be sure.
+
+So check the order of discs that aren't listed. TMDb's real runtimes are rougher
+than these, so expect a little worse.
+
+## Credits
+
+Disc identities come from TheDiscDb's contributors (MIT). This product uses the
+TMDB API but is not endorsed or certified by TMDB.
+
+Code is GPL-3.0-only; [`REUSE.toml`](REUSE.toml) and file headers have the rest.

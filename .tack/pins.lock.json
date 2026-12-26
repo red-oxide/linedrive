@@ -1,0 +1,44 @@
+{
+  "$declared": {
+    "crane": "github:ipetkov/crane",
+    "devfmt": "github:red-oxide/devfmt",
+    "fenix": "github:nix-community/fenix",
+    "nixpkgs": "github:nixos/nixpkgs/nixos-unstable"
+  },
+  "crane": {
+    "type": "github",
+    "owner": "ipetkov",
+    "repo": "crane",
+    "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
+    "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
+    "lastModified": 1797626930,
+    "public": true
+  },
+  "devfmt": {
+    "type": "github",
+    "owner": "red-oxide",
+    "repo": "devfmt",
+    "rev": "d76bc10ca2e6b43437f58e1c49da9813e9881981",
+    "narHash": "sha256-7ev62xvwUXlFC+HeuQ0l1siZconyYVpxD4siSGgiB+Y=",
+    "lastModified": 1798177483,
+    "public": true
+  },
+  "fenix": {
+    "type": "github",
+    "owner": "nix-community",
+    "repo": "fenix",
+    "rev": "757b2ac18143970ba45009f8d809ea76bcc59f10",
+    "narHash": "sha256-WL2OgzSqwHhEZ4HJlI2k4GCI8+ibVhZ8uygg5vvNmo0=",
+    "lastModified": 1797947096,
+    "public": true
+  },
+  "nixpkgs": {
+    "type": "github",
+    "owner": "nixos",
+    "repo": "nixpkgs",
+    "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+    "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+    "lastModified": 1797460341,
+    "public": true
+  }
+}
