@@ -449,7 +449,7 @@ fn a_known_disc_needs_no_guessing() {
     rig.wait_stage(1, Stage::Done);
     assert_eq!(
         rig.library()[0],
-        "Shows/Some Show (2004)/Season 02/Some Show (2004) S02E01 - First.mkv"
+        "Shows/Some Show (2004) [tmdbid-7]/Season 02/Some Show (2004) S02E01 - First.mkv"
     );
 }
 

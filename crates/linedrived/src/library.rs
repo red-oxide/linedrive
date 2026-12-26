@@ -55,16 +55,49 @@ fn episode_name(media: &Media, season: u16, first: u16, last: Option<u16>) -> St
     name
 }
 
-/// Where a title belongs, or `None` if it's skipped or unidentified.
-pub fn destination(library: &Library, media: &Media, title: &Title) -> Option<PathBuf> {
-    let folder = component(&media.full_name());
-    if folder.is_empty() {
+/// Whether a folder's name carries this TMDb id, as Jellyfin
+/// (`[tmdbid-949]`, `[tmdbid=949]`) or Plex (`{tmdb-949}`) writes it.
+fn has_id(name: &str, id: u64) -> bool {
+    let name = name.to_lowercase();
+    ["[tmdbid-", "[tmdbid=", "{tmdb-"].iter().any(|tag| {
+        name.split_once(tag)
+            .and_then(|(_, rest)| rest.split_once([']', '}']))
+            .is_some_and(|(found, _)| found == id.to_string())
+    })
+}
+
+/// The movie's or show's folder: the one the library already has for its
+/// TMDb id, whatever it's called, or else `Title (Year) [tmdbid-949]`, which
+/// tells Jellyfin exactly what it is.
+fn folder(root: &Path, media: &Media) -> Option<String> {
+    let name = component(&media.full_name());
+    if name.is_empty() {
         return None;
     }
-    let root = match media.kind {
-        MediaKind::Movie => library.movies.join(&folder),
-        MediaKind::Show => library.shows.join(&folder),
+    let Some(id) = media.tmdb else {
+        return Some(name);
     };
+    let existing = fs::read_dir(root).ok().and_then(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| has_id(n, id))
+            // Always the same one, if there are several.
+            .min()
+    });
+    Some(existing.unwrap_or_else(|| format!("{name} [tmdbid-{id}]")))
+}
+
+/// Where a title belongs, or `None` if it's skipped or unidentified. Looks at
+/// the library, which may be a slow network mount.
+pub fn destination(library: &Library, media: &Media, title: &Title) -> Option<PathBuf> {
+    let root = match media.kind {
+        MediaKind::Movie => &library.movies,
+        MediaKind::Show => &library.shows,
+    };
+    let folder = folder(root, media)?;
+    let root = root.join(&folder);
     // Appended rather than set: names may hold dots.
     let file = |name: String| format!("{name}.mkv");
     match &title.assignment {
@@ -281,6 +314,47 @@ mod tests {
         assert_eq!(
             path(&show, episode(2, 1, None)),
             "/s/Show (1999)/Season 02/Show (1999) S02E01.mkv"
+        );
+    }
+
+    #[test]
+    fn folders_carry_the_tmdb_id() {
+        let mut movie = media(MediaKind::Movie, "Heat");
+        movie.tmdb = Some(949);
+        assert_eq!(
+            path(&movie, Assignment::Movie),
+            "/m/Heat (1999) [tmdbid-949]/Heat (1999) [tmdbid-949].mkv"
+        );
+        let mut show = media(MediaKind::Show, "Show");
+        show.tmdb = Some(7);
+        show.episodes.clear();
+        let episode = Assignment::Episode {
+            season: 1,
+            number: 1,
+            last: None,
+        };
+        assert_eq!(
+            path(&show, episode.clone()),
+            "/s/Show (1999) [tmdbid-7]/Season 01/Show (1999) S01E01.mkv"
+        );
+
+        // A folder that's already there for it is used as it is.
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Show [tmdbid=77]", "The Show (US) {tmdb-7}"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let library = Library {
+            movies: dir.path().into(),
+            shows: dir.path().into(),
+        };
+        let t = Title {
+            assignment: episode,
+            ..title(0, 40.0)
+        };
+        assert_eq!(
+            destination(&library, &show, &t).unwrap(),
+            dir.path()
+                .join("The Show (US) {tmdb-7}/Season 01/Show (1999) S01E01.mkv")
         );
     }
 

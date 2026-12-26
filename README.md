@@ -28,6 +28,9 @@ It's a daemon (`linedrived`) next to the optical drive and a terminal client
   which one and why.
 - **Checks the results.** HandBrake reports success on a rip that was cut short,
   so each file's length is compared with the disc's.
+- **Names files so Jellyfin can't mistake them.** Folders carry the TMDb id, as in
+  `Heat (1995) [tmdbid-949]`. If the library already has a folder for that id, new
+  episodes go there.
 - **Handles the library going away.** Files are copied under a hidden name and
   then renamed. If the share isn't mounted, it tries again every ten minutes
   rather than filling the local disk.
