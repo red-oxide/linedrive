@@ -579,7 +579,7 @@ impl Daemon {
     fn file(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<PathBuf> {
         let from = title.file.as_ref().context("its file is gone")?;
         let media = job.media.as_ref().context("nobody said what it is")?;
-        let to = library::destination(&self.config.library, media, title)
+        let to = library::destination(&self.config.library, &self.config.names, media, title)
             .context("that name can't be used")?;
         let root = match media.kind {
             MediaKind::Movie => &self.config.library.movies,
@@ -945,7 +945,7 @@ impl Daemon {
             }
             Request::Approve { job: id, replace } => {
                 let checked = self.job(id)?;
-                library::check(&self.config.library, &checked, replace)?;
+                library::check(&self.config.library, &self.config.names, &checked, replace)?;
                 self.review(id, |job| {
                     ensure!(*job == checked, "job {id} just changed; look again");
                     job.decision = Decision::Approved;

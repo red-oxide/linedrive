@@ -24,6 +24,7 @@ mod drive;
 mod guess;
 mod library;
 mod makemkv;
+mod names;
 mod notify;
 mod process;
 mod server;
@@ -48,6 +49,8 @@ enum Subcommands {
     /// Print an index of known discs, from a checkout of
     /// <https://github.com/TheDiscDb/data>.
     Index { checkout: PathBuf },
+    /// Check the configuration, and show how files will be named.
+    Check,
 }
 
 /// Puts the key in MakeMKV's settings, leaving its other settings alone.
@@ -76,9 +79,19 @@ fn write_makemkv_key(home: &Path, key: &str) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    if let Some(Subcommands::Index { checkout }) = args.command {
-        print!("{}", discdb::build(&checkout)?);
-        return Ok(());
+    match args.command {
+        Some(Subcommands::Index { checkout }) => {
+            print!("{}", discdb::build(&checkout)?);
+            return Ok(());
+        }
+        Some(Subcommands::Check) => {
+            let config = Config::load(&args.config)?;
+            for name in library::examples(&config.names) {
+                println!("{name}");
+            }
+            return Ok(());
+        }
+        None => {}
     }
     tracing_subscriber::fmt()
         .with_env_filter(

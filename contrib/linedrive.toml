@@ -20,6 +20,20 @@ state_dir   = "/var/lib/linedrive"
 movies = "/srv/media/Movies"
 shows  = "/srv/media/TV Shows"
 
+# How files are named, under the folders above; `linedrived check` shows
+# examples. {season:02} pads with zeros, and <parts in angle brackets> are left
+# out when a field in them is empty. {{ and }} are plain braces. .mkv is added.
+#   movie:   {title}, {year}, {tmdb}
+#   episode: those, {season}, {episode}, {name}, and {last} for a title that
+#            holds several episodes
+#   extra:   {title}, {year}, {tmdb}, {name}
+# If the library has a folder with the TMDb id in its name, the first folder of
+# the template gives way to it.
+# [names]
+# episode = "{title}< ({year})>< [tmdbid-{tmdb}]>/Season {season:02}/{title}< ({year})> S{season:02}E{episode:02}<-E{last:02}>< - {name}>"
+# extra   = "{title}< ({year})>< [tmdbid-{tmdb}]>/extras/{name}"
+# movie   = "{title}< ({year})>< [tmdbid-{tmdb}]>/{title}< ({year})>< [tmdbid-{tmdb}]>"
+
 # Looked up on PATH unless given as a path.
 # [tools]
 # makemkvcon = "makemkvcon"

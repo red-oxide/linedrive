@@ -17,7 +17,8 @@ linedrive is; this file covers how to work on it.
   - `discdb.rs`: the index of known discs, and building it
   - `makemkv.rs`: parses `makemkvcon --robot`
   - `process.rs`: runs tools, stops hung ones, checks lengths
-  - `library.rs`: Jellyfin names, and copying into the library
+  - `names.rs`: the name templates
+  - `library.rs`: where files go, and copying into the library
 - `crates/linedrive-api`: types and socket client shared with the client
 - `clients/tui`: the client. `app.rs` is state and keys, `ui.rs` draws
 - `modules/nixos.nix`, `nix/`: the module and flake parts

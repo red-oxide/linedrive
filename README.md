@@ -75,6 +75,31 @@ with Intel QSV, which nixpkgs leaves out. The options are described in
 4K discs keep their original video unless you set `encode.uhd`, because encoding
 can lose their HDR. They also need a drive that MakeMKV can read them with.
 
+## Names
+
+By default, files are named the way Jellyfin suggests, with TMDb ids:
+
+```text
+Heat (1995) [tmdbid-949]/Heat (1995) [tmdbid-949].mkv
+The Wire (2002) [tmdbid-1438]/Season 01/The Wire (2002) S01E02 - The Detail.mkv
+Heat (1995) [tmdbid-949]/extras/Making Of.mkv
+```
+
+Templates change that. `<Angle brackets>` hold parts to leave out when a field in
+them is empty, and `{season:02}` pads with zeros:
+
+```nix
+services.linedrive.names = {
+  movie = "{title}< ({year})>< {{tmdb-{tmdb}}}>/{title}< ({year})>";
+  episode = "{title}/Season {season}/{season}x{episode:02}< {name}>";
+};
+```
+
+[`contrib/linedrive.toml`](contrib/linedrive.toml) lists the fields. A mistake in a
+template fails the NixOS build; elsewhere, `linedrived check` finds it and shows
+examples. If the library already has a folder with the TMDb id in its name, that
+folder is used whatever the template says.
+
 ## Using it
 
 Run `linedrive`, or `ssh -t` to the machine and run it there. `enter` opens a
