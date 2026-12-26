@@ -95,9 +95,10 @@ pub struct Candidate {
 }
 
 /// What becomes of one title on the disc.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "as", rename_all = "lowercase")]
 pub enum Assignment {
+    #[default]
     Skip,
     Movie,
     Episode {
@@ -113,9 +114,10 @@ pub enum Assignment {
 
 /// How far a title has got. It's saved after every step, so nothing that
 /// finished is done again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TitleState {
+    #[default]
     Pending,
     Ripped,
     Encoded,
@@ -130,7 +132,7 @@ pub struct Failure {
     pub retry_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Title {
     /// MakeMKV's title number.
     pub index: u32,

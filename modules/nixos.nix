@@ -12,7 +12,11 @@ let
   inherit (lib) mkOption types;
   cfg = config.services.linedrive;
   toml = pkgs.formats.toml { };
-  configFile = toml.generate "linedrive.toml" cfg.settings;
+  # Checked when it's built, so a mistake fails the build and not the service.
+  configFile = pkgs.runCommand "linedrive.toml" { } ''
+    cp ${toml.generate "linedrive-unchecked.toml" cfg.settings} $out
+    ${lib.getExe' cfg.package "linedrived"} --config $out check
+  '';
 
   stateDir = "/var/lib/linedrive";
   # Where systemd puts this service's credentials.
@@ -95,6 +99,20 @@ in
       };
     };
 
+    names = lib.genAttrs [ "movie" "episode" "extra" ] (
+      kind:
+      mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "{title}< ({year})>/{title}< ({year})>";
+        description = ''
+          How to name each ${kind} in the library, without the `.mkv`.
+          contrib/linedrive.toml lists the fields. Null is Jellyfin's style
+          with TMDb ids.
+        '';
+      }
+    );
+
     makemkvKeyFile = secretOption "File holding MakeMKV's registration or beta key.";
     tmdbKeyFile = secretOption "File holding a TMDb API key or read access token.";
 
@@ -160,6 +178,7 @@ in
         ffprobe = lib.getExe' pkgs.ffmpeg-headless "ffprobe";
       };
       encode = lib.filterAttrs (_: args: args != null) cfg.encode;
+      names = lib.filterAttrs (_: name: name != null) cfg.names;
       makemkv = lib.mkIf (cfg.makemkvKeyFile != null) { key_file = credential "makemkv"; };
       tmdb = lib.mkIf (cfg.tmdbKeyFile != null) { key_file = credential "tmdb"; };
       ntfy = lib.mkIf (cfg.ntfy.url != null) (

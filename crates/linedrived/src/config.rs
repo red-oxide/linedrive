@@ -9,6 +9,8 @@ use anyhow::{Context, Result, ensure};
 use linedrive_api::{DEFAULT_SOCKET, DiscKind};
 use serde::Deserialize;
 
+use crate::names::Names;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -32,6 +34,8 @@ pub struct Config {
     /// An index of known discs, written by `linedrived index`.
     pub disc_index: Option<PathBuf>,
     pub library: Library,
+    #[serde(default)]
+    pub names: Names,
     #[serde(default)]
     pub tools: Tools,
     #[serde(default)]
@@ -200,6 +204,23 @@ mod tests {
         let config = Config::load(Path::new(path)).unwrap();
         assert!(config.encode.args(DiscKind::Uhd).is_empty());
         assert!(!config.encode.args(DiscKind::Dvd).is_empty());
+    }
+
+    #[test]
+    fn the_examples_names_are_the_defaults() {
+        let text = include_str!("../../../contrib/linedrive.toml");
+        let names: String = text
+            .lines()
+            .skip_while(|l| *l != "# [names]")
+            .skip(1)
+            .map_while(|l| l.strip_prefix("# "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let names: Names = toml::from_str(&names).unwrap();
+        let default = Names::default();
+        assert_eq!(names.movie, default.movie);
+        assert_eq!(names.episode, default.episode);
+        assert_eq!(names.extra, default.extra);
     }
 
     #[test]

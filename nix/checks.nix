@@ -93,6 +93,7 @@
                   movies = "/srv/Movies";
                   shows = "/srv/Shows";
                 };
+                names.movie = "{title}< ({year})>/Main - {title}";
                 settings.min_title_seconds = 10;
               };
             };
@@ -104,7 +105,7 @@
 
               machine.succeed("su alice -c 'linedrive approve 1'")
               machine.wait_until_succeeds("su alice -c 'linedrive status' | grep 'in the library'")
-              machine.succeed("test -s '/srv/Movies/Test Movie/Test Movie.mkv'")
+              machine.succeed("test -s '/srv/Movies/Test Movie/Main - Test Movie.mkv'")
               # It opened the tray.
               machine.wait_until_succeeds("su alice -c 'linedrive status' | grep 'sr0: no disc'")
             '';

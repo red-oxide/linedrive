@@ -17,4 +17,6 @@ All notable changes to linedrive. The format follows
   Blu-rays, once approved.
 - `linedrive`, a terminal interface and commands for it.
 - An index of known discs from TheDiscDb.
+- Templates for how movies, episodes and extras are named, and
+  `linedrived check` to try them.
 - `services.linedrive` for NixOS, and HandBrake with Intel QSV.

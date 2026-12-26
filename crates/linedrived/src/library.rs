@@ -11,49 +11,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use linedrive_api::{Assignment, Job, Media, MediaKind, Title};
+use linedrive_api::{Assignment, Episode, Job, Media, MediaKind, Title};
 
-use crate::{config::Library, process::Cancelled};
-
-/// Makes a name safe as one path component, on Windows clients too.
-fn component(name: &str) -> String {
-    let cleaned: String = name
-        .replace(": ", " - ")
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | '|' => '-',
-            ':' | '*' | '?' | '"' | '<' | '>' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect();
-    let mut cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Most filesystems take 255 bytes; leave room for the rest of the name.
-    while cleaned.len() > 120 {
-        cleaned.pop();
-    }
-    cleaned.trim_matches([' ', '.']).to_owned()
-}
-
-fn episode_name(media: &Media, season: u16, first: u16, last: Option<u16>) -> String {
-    let mut name = format!("{} S{season:02}E{first:02}", component(&media.full_name()));
-    if let Some(last) = last {
-        name += &format!("-E{last:02}");
-    }
-    if media.season == Some(season) {
-        let titles: Vec<String> = media
-            .episodes
-            .iter()
-            .filter(|e| (first..=last.unwrap_or(first)).contains(&e.number))
-            .map(|e| component(&e.name))
-            .filter(|n| !n.is_empty())
-            .collect();
-        if !titles.is_empty() {
-            name += &format!(" - {}", titles.join(" + "));
-        }
-    }
-    name
-}
+use crate::{config::Library, names::Names, process::Cancelled};
 
 /// Whether a folder's name carries this TMDb id, as Jellyfin
 /// (`[tmdbid-949]`, `[tmdbid=949]`) or Plex (`{tmdb-949}`) writes it.
@@ -66,64 +26,140 @@ fn has_id(name: &str, id: u64) -> bool {
     })
 }
 
-/// The movie's or show's folder: the one the library already has for its
-/// TMDb id, whatever it's called, or else `Title (Year) [tmdbid-949]`, which
-/// tells Jellyfin exactly what it is.
-fn folder(root: &Path, media: &Media) -> Option<String> {
-    let name = component(&media.full_name());
-    if name.is_empty() {
-        return None;
-    }
-    let Some(id) = media.tmdb else {
-        return Some(name);
-    };
-    let existing = fs::read_dir(root).ok().and_then(|entries| {
-        entries
-            .filter_map(Result::ok)
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| has_id(n, id))
-            // Always the same one, if there are several.
-            .min()
-    });
-    Some(existing.unwrap_or_else(|| format!("{name} [tmdbid-{id}]")))
+/// The library's folder for a TMDb id, whatever it's called.
+fn existing_folder(root: &Path, id: u64) -> Option<String> {
+    fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| has_id(n, id))
+        // Always the same one, if there are several.
+        .min()
 }
 
-/// Where a title belongs, or `None` if it's skipped or unidentified. Looks at
-/// the library, which may be a slow network mount.
-pub fn destination(library: &Library, media: &Media, title: &Title) -> Option<PathBuf> {
-    let root = match media.kind {
-        MediaKind::Movie => &library.movies,
-        MediaKind::Show => &library.shows,
-    };
-    let folder = folder(root, media)?;
-    let root = root.join(&folder);
-    // Appended rather than set: names may hold dots.
-    let file = |name: String| format!("{name}.mkv");
-    match &title.assignment {
-        Assignment::Skip => None,
-        Assignment::Movie => Some(root.join(file(folder))),
+/// The names of the episodes from `first` to `last`, as far as they're known.
+fn episode_names(media: &Media, season: u16, first: u16, last: u16) -> String {
+    if media.season != Some(season) {
+        return String::new();
+    }
+    let names: Vec<&str> = media
+        .episodes
+        .iter()
+        .filter(|e| (first..=last).contains(&e.number) && !e.name.is_empty())
+        .map(|e| e.name.as_str())
+        .collect();
+    names.join(" + ")
+}
+
+/// Where a title belongs under its library folder, going by the templates
+/// alone. `None` if it's skipped or unidentified.
+fn relative(names: &Names, media: &Media, title: &Title) -> Option<Vec<String>> {
+    let (template, numbers, name) = match &title.assignment {
+        Assignment::Skip => return None,
+        Assignment::Movie => (&names.movie, None, String::new()),
         Assignment::Episode {
             season,
             number,
             last,
-        } => Some(
-            root.join(format!("Season {season:02}"))
-                .join(file(episode_name(media, *season, *number, *last))),
+        } => (
+            &names.episode,
+            Some((season, number, last)),
+            episode_names(media, *season, *number, last.unwrap_or(*number)),
         ),
-        Assignment::Extra { name } => {
-            let mut name = component(name);
-            if name.is_empty() {
-                name = format!("Extra {}", title.index);
-            }
-            Some(root.join("extras").join(file(name)))
+        Assignment::Extra { name } if name.trim().is_empty() => {
+            (&names.extra, None, format!("Extra {}", title.index))
         }
+        Assignment::Extra { name } => (&names.extra, None, name.clone()),
+    };
+    template.render(&|field| match field {
+        "title" => Some(media.title.clone()),
+        "year" => media.year.map(|y| y.to_string()),
+        "tmdb" => media.tmdb.map(|id| id.to_string()),
+        "season" => numbers.map(|(season, ..)| season.to_string()),
+        "episode" => numbers.map(|(_, number, _)| number.to_string()),
+        "last" => numbers.and_then(|(.., last)| last.map(|l| l.to_string())),
+        "name" => Some(name.clone()),
+        _ => None,
+    })
+}
+
+/// Where a title belongs, or `None` if it's skipped or unidentified. Looks at
+/// the library, which may be a slow network mount: if it already has a folder
+/// for this TMDb id, that one is used.
+pub fn destination(
+    library: &Library,
+    names: &Names,
+    media: &Media,
+    title: &Title,
+) -> Option<PathBuf> {
+    let mut parts = relative(names, media, title)?;
+    let root = match media.kind {
+        MediaKind::Movie => &library.movies,
+        MediaKind::Show => &library.shows,
+    };
+    if parts.len() > 1
+        && let Some(existing) = media.tmdb.and_then(|id| existing_folder(root, id))
+    {
+        // A movie named after its folder still is.
+        let last = parts.len() - 1;
+        if parts[last] == parts[0] {
+            parts[last].clone_from(&existing);
+        }
+        parts[0] = existing;
     }
+    let file = format!("{}.mkv", parts.pop()?);
+    Some(root.join(parts.iter().collect::<PathBuf>()).join(file))
+}
+
+/// An example of each kind of name.
+pub fn examples(names: &Names) -> Vec<String> {
+    let media = |kind, title: &str, year, tmdb| Media {
+        kind,
+        title: title.into(),
+        year: Some(year),
+        tmdb: Some(tmdb),
+        season: Some(1),
+        episodes: vec![Episode {
+            number: 2,
+            name: "The Detail".into(),
+            minutes: None,
+        }],
+    };
+    let movie = media(MediaKind::Movie, "Heat", 1995, 949);
+    let show = media(MediaKind::Show, "The Wire", 2002, 1438);
+    [
+        (&movie, Assignment::Movie),
+        (
+            &show,
+            Assignment::Episode {
+                season: 1,
+                number: 2,
+                last: None,
+            },
+        ),
+        (
+            &movie,
+            Assignment::Extra {
+                name: "Making Of".into(),
+            },
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(media, assignment)| {
+        let title = Title {
+            assignment,
+            ..Title::default()
+        };
+        let parts = relative(names, media, &title)?;
+        Some(format!("{}.mkv", parts.join("/")))
+    })
+    .collect()
 }
 
 /// Checks a job can be filed. Looks at the library, which may be a slow
 /// network mount, so don't call it with a lock held.
-pub fn check(library: &Library, job: &Job, replace: bool) -> Result<()> {
+pub fn check(library: &Library, names: &Names, job: &Job, replace: bool) -> Result<()> {
     let media = job.media.as_ref().context("say what this disc is first")?;
     ensure!(!media.title.trim().is_empty(), "it needs a title");
     ensure!(job.wanted().next().is_some(), "every title is skipped");
@@ -146,7 +182,7 @@ pub fn check(library: &Library, job: &Job, replace: bool) -> Result<()> {
             ) if last <= number => bail!("title {} ends before it starts", title.index),
             _ => {}
         }
-        let to = destination(library, media, title).context("that name can't be used")?;
+        let to = destination(library, names, media, title).context("that name can't be used")?;
         if let Some((_, other)) = seen.iter().find(|(path, _)| *path == to) {
             bail!(
                 "titles {other} and {} would both be {}",
@@ -235,8 +271,6 @@ fn copy(
 
 #[cfg(test)]
 mod tests {
-    use linedrive_api::Episode;
-
     use super::*;
     use crate::guess::tests::title;
 
@@ -274,7 +308,7 @@ mod tests {
             assignment,
             ..title(4, 40.0)
         };
-        destination(&library(), media, &t)
+        destination(&library(), &Names::default(), media, &t)
             .unwrap()
             .display()
             .to_string()
@@ -352,26 +386,52 @@ mod tests {
             ..title(0, 40.0)
         };
         assert_eq!(
-            destination(&library, &show, &t).unwrap(),
+            destination(&library, &Names::default(), &show, &t).unwrap(),
             dir.path()
                 .join("The Show (US) {tmdb-7}/Season 01/Show (1999) S01E01.mkv")
         );
     }
 
     #[test]
-    fn names_cannot_leave_the_library() {
-        let mut evil = media(MediaKind::Movie, "../../etc");
+    fn names_follow_the_templates() {
+        let names: Names = toml::from_str(
+            "movie = '{title}< ({year})>< {tmdb}>'\n\
+             episode = '{title}/{season}x{episode:02}< {name}>'\n",
+        )
+        .unwrap();
         assert_eq!(
-            path(&evil, Assignment::Movie),
-            "/m/-..-etc (1999)/-..-etc (1999).mkv"
+            examples(&names),
+            [
+                "Heat (1995) 949.mkv",
+                "The Wire/1x02 The Detail.mkv",
+                "Heat (1995) [tmdbid-949]/extras/Making Of.mkv",
+            ]
         );
-        evil.title = "..".into();
-        evil.year = None;
+    }
+
+    #[test]
+    fn a_movie_stays_named_after_an_existing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("Heat {tmdb-949}")).unwrap();
+        let library = Library {
+            movies: dir.path().into(),
+            shows: "/s".into(),
+        };
+        let mut movie = media(MediaKind::Movie, "Heat");
+        movie.tmdb = Some(949);
         let t = Title {
             assignment: Assignment::Movie,
             ..title(0, 1.0)
         };
-        assert_eq!(destination(&library(), &evil, &t), None);
+        let to = |names: &Names| {
+            let path = destination(&library, names, &movie, &t).unwrap();
+            let path = path.strip_prefix(dir.path()).unwrap();
+            path.display().to_string()
+        };
+        assert_eq!(to(&Names::default()), "Heat {tmdb-949}/Heat {tmdb-949}.mkv");
+        // With no folder in the template, there's none to match.
+        let flat: Names = toml::from_str("movie = '{title}'").unwrap();
+        assert_eq!(to(&flat), "Heat.mkv");
     }
 
     #[test]
