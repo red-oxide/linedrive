@@ -24,6 +24,7 @@ let
   secrets = lib.filterAttrs (_: file: file != null) {
     makemkv = cfg.makemkvKeyFile;
     tmdb = cfg.tmdbKeyFile;
+    omdb = cfg.omdbKeyFile;
     ntfy = cfg.ntfy.tokenFile;
     opensubtitles-key = cfg.listen.opensubtitles.keyFile;
     opensubtitles-password = cfg.listen.opensubtitles.passwordFile;
@@ -116,7 +117,21 @@ in
     );
 
     makemkvKeyFile = secretOption "File holding MakeMKV's registration or beta key.";
+    lookup = mkOption {
+      type = types.nullOr (
+        types.enum [
+          "tmdb"
+          "omdb"
+        ]
+      );
+      default = null;
+      description = ''
+        Where to look up discs that TheDiscDb doesn't list. Null is the one
+        there's a key for, or OMDb if there are both.
+      '';
+    };
     tmdbKeyFile = secretOption "File holding a TMDb API key or read access token.";
+    omdbKeyFile = secretOption "File holding an OMDb API key.";
 
     listen = {
       enable = lib.mkEnableOption ''
@@ -201,6 +216,10 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
+        assertion = cfg.lookup == null || cfg."${cfg.lookup}KeyFile" != null;
+        message = "services.linedrive.lookup needs that service's key file.";
+      }
+      {
         assertion = cfg.ntfy.tokenFile == null || cfg.ntfy.url != null;
         message = "services.linedrive.ntfy.tokenFile needs services.linedrive.ntfy.url.";
       }
@@ -245,7 +264,9 @@ in
       encode = lib.filterAttrs (_: args: args != null) cfg.encode;
       names = lib.filterAttrs (_: name: name != null) cfg.names;
       makemkv = lib.mkIf (cfg.makemkvKeyFile != null) { key_file = credential "makemkv"; };
+      lookup = lib.mkIf (cfg.lookup != null) cfg.lookup;
       tmdb = lib.mkIf (cfg.tmdbKeyFile != null) { key_file = credential "tmdb"; };
+      omdb = lib.mkIf (cfg.omdbKeyFile != null) { key_file = credential "omdb"; };
       ntfy = lib.mkIf (cfg.ntfy.url != null) (
         {
           inherit (cfg.ntfy) url;

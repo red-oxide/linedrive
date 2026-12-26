@@ -216,6 +216,7 @@ impl Index {
                 title: disc.title.clone(),
                 year: disc.year,
                 tmdb: disc.tmdb,
+                imdb: None,
                 season: main_season,
                 episodes,
             },

@@ -16,6 +16,10 @@ state_dir   = "/var/lib/linedrive"
 # Known discs, from TheDiscDb (data/discs.tsv in the repository).
 # disc_index = "/usr/share/linedrive/discs.tsv"
 
+# Where to look the others up, if there's a key for both. OMDb goes by IMDb ids,
+# and doesn't say how long episodes are.
+# lookup = "omdb"
+
 [library]
 movies = "/srv/media/Movies"
 shows  = "/srv/media/TV Shows"
@@ -23,16 +27,16 @@ shows  = "/srv/media/TV Shows"
 # How files are named, under the folders above; `linedrived check` shows
 # examples. {season:02} pads with zeros, and <parts in angle brackets> are left
 # out when a field in them is empty. {{ and }} are plain braces. .mkv is added.
-#   movie:   {title}, {year}, {tmdb}
+#   movie:   {title}, {year}, {tmdb}, {imdb}
 #   episode: those, {season}, {episode}, {name}, and {last} for a title that
 #            holds several episodes
-#   extra:   {title}, {year}, {tmdb}, {name}
-# If the library has a folder with the TMDb id in its name, the first folder of
+#   extra:   {title}, {year}, {tmdb}, {imdb}, {name}
+# If the library has a folder with the TMDb or IMDb id in its name, the first folder of
 # the template gives way to it.
 # [names]
-# episode = "{title}< ({year})>< [tmdbid-{tmdb}]>/Season {season:02}/{title}< ({year})> S{season:02}E{episode:02}<-E{last:02}>< - {name}>"
-# extra   = "{title}< ({year})>< [tmdbid-{tmdb}]>/extras/{name}"
-# movie   = "{title}< ({year})>< [tmdbid-{tmdb}]>/{title}< ({year})>< [tmdbid-{tmdb}]>"
+# episode = "{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>/Season {season:02}/{title}< ({year})> S{season:02}E{episode:02}<-E{last:02}>< - {name}>"
+# extra   = "{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>/extras/{name}"
+# movie   = "{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>/{title}< ({year})>< [tmdbid-{tmdb}]>< [imdbid-{imdb}]>"
 
 # Looked up on PATH unless given as a path.
 # [tools]
@@ -51,9 +55,13 @@ shows  = "/srv/media/TV Shows"
 # dvd = ["--encoder", "qsv_av1_10bit", "--quality", "30", "--all-audio", "--aencoder", "copy"]
 uhd = []
 
+# For looking up discs that aren't in the index; one is enough.
 [tmdb]
 # key_file = "/run/secrets/tmdb-key"
 # language = "en-US"
+
+[omdb]
+# key_file = "/run/secrets/omdb-key"
 
 # Listens to episodes whose numbers are only guesses, and compares them with
 # subtitles before filing. Off unless this section is there. Subtitles are kept

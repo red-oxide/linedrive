@@ -3,7 +3,7 @@
 
 //! Looks names up on TMDb.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use linedrive_api::{Candidate, Episode, MediaKind};
@@ -54,7 +54,8 @@ impl Found {
     fn into_candidate(self, kind: MediaKind) -> Candidate {
         Candidate {
             kind,
-            tmdb: self.id,
+            tmdb: Some(self.id),
+            imdb: None,
             title: self.title,
             year: self
                 .release_date
@@ -72,21 +73,17 @@ fn folder(kind: MediaKind) -> &'static str {
 }
 
 impl Tmdb {
-    /// `None` when no key is configured.
-    pub fn new(config: &config::Tmdb) -> Result<Option<Self>> {
-        let Some(file) = &config.key_file else {
-            return Ok(None);
-        };
+    pub fn new(config: &config::Tmdb, key: &Path) -> Result<Self> {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .build()
             .into();
-        Ok(Some(Self {
+        Ok(Self {
             agent,
             url: config.url.trim_end_matches('/').to_owned(),
-            key: config::read_secret(file)?,
+            key: config::read_secret(key)?,
             language: config.language.clone(),
-        }))
+        })
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {

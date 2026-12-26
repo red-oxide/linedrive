@@ -19,7 +19,7 @@ It's a daemon (`linedrived`) next to the optical drive and a terminal client
 - **Knows thousands of discs.** [TheDiscDb](https://github.com/TheDiscDb/data)
   lists which title is which episode, movie or extra on about 7,500 of them. The
   list ships with linedrive, so looking a disc up doesn't go online.
-- **Works out the rest.** For other discs it uses the label, TMDb, the disc's own
+- **Works out the rest.** For other discs it uses the label, TMDb or OMDb, the disc's own
   "play all" order, runtimes, and where the previous disc ended.
 - **Never starts over.** Each title's progress is saved after every step. A failed
   encode is retried without the disc, and a scratched title doesn't cost you the
@@ -76,6 +76,22 @@ with Intel QSV, which nixpkgs leaves out. The options are described in
 4K discs keep their original video unless you set `encode.uhd`, because encoding
 can lose their HDR. They also need a drive that MakeMKV can read them with.
 
+## TMDb or OMDb
+
+Discs that TheDiscDb doesn't list are looked up online, with a free key for either
+[TMDb](https://www.themoviedb.org/settings/api) (`tmdbKeyFile`) or
+[OMDb](https://www.omdbapi.com/apikey.aspx) (`omdbKeyFile`). With both, OMDb is used
+unless `lookup = "tmdb"`.
+
+| | TMDb | OMDb |
+| ----------------------------- | --------------- | ---------------------- |
+| Folders carry | `[tmdbid-949]` | `[imdbid-tt0113277]` |
+| Movies and episode names | yes | yes |
+| How long each episode runs | yes | no |
+
+Episode lengths help to work out which episodes a disc holds, so TMDb guesses better
+where they vary. Where they don't, as with most sitcoms, it makes little difference.
+
 ## Names
 
 By default, files are named the way Jellyfin suggests, with TMDb ids:
@@ -98,7 +114,7 @@ services.linedrive.names = {
 
 [`contrib/linedrive.toml`](contrib/linedrive.toml) lists the fields. A mistake in a
 template fails the NixOS build; elsewhere, `linedrived check` finds it and shows
-examples. If the library already has a folder with the TMDb id in its name, that
+examples. If the library already has a folder with the TMDb or IMDb id in its name, that
 folder is used whatever the template says.
 
 ## Using it
@@ -106,7 +122,7 @@ folder is used whatever the template says.
 Run `linedrive`, or `ssh -t` to the machine and run it there. `enter` opens a
 job, `a` approves it, and `?` lists the keys. To correct it:
 
-- `s` searches TMDb, and `n` takes a name you type.
+- `s` searches, and `n` takes a name you type.
 - `S` sets the season and first episode: `3 5` is season 3 from episode 5.
 - `[` and `]` swap episodes, `+` and `-` change the number, `space` skips.
 - `x` files a title as an extra, under its known name if it has one.
@@ -154,6 +170,6 @@ keeps them. You can also put your own in
 ## Credits
 
 Disc identities come from TheDiscDb's contributors (MIT). This product uses the
-TMDB API but is not endorsed or certified by TMDB.
+TMDB API but is not endorsed or certified by TMDB. OMDb's data is CC BY-NC 4.0.
 
 Code is GPL-3.0-only; [`REUSE.toml`](REUSE.toml) and file headers have the rest.

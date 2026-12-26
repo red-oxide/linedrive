@@ -14,9 +14,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// What a line of input is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// A TMDb search; Tab switches between movies and shows.
+    /// A search; Tab switches between movies and shows.
     Search(MediaKind),
-    /// `Title (Year)`, without TMDb.
+    /// `Title (Year)`, without looking it up.
     Name(MediaKind),
     /// `3`, or `3 5` for season 3 starting at episode 5.
     Season,
@@ -108,7 +108,7 @@ impl App {
         self.waiting.pop_front();
         match answer {
             Ok(Response::Candidates(found)) if found.is_empty() => {
-                self.error = Some("TMDb found nothing. Press n to type the name instead.".into());
+                self.error = Some("Nothing found. Press n to type the name instead.".into());
             }
             Ok(Response::Candidates(found)) => {
                 self.popup = Some(Popup::Results { found, selected: 0 });
@@ -435,7 +435,8 @@ impl App {
         vec![Request::Identify {
             job: job.id,
             kind: candidate.kind,
-            tmdb: Some(candidate.tmdb),
+            tmdb: candidate.tmdb,
+            imdb: candidate.imdb.clone(),
             title: None,
             year: None,
             season: job.media.as_ref().and_then(|m| m.season),
@@ -463,6 +464,7 @@ impl App {
                     job: id,
                     kind,
                     tmdb: None,
+                    imdb: None,
                     title: Some(title),
                     year,
                     season,
@@ -484,6 +486,7 @@ impl App {
                     job: id,
                     kind: MediaKind::Show,
                     tmdb: media.tmdb,
+                    imdb: media.imdb.clone(),
                     title: Some(media.title.clone()),
                     year: media.year,
                     season: Some(season),
@@ -577,6 +580,7 @@ pub mod tests {
                 title: "Night Train".into(),
                 year: Some(2011),
                 tmdb: Some(1),
+                imdb: None,
                 season: Some(2),
                 episodes: [
                     "Departures",
@@ -614,6 +618,7 @@ pub mod tests {
             title: "The Long Haul".into(),
             year: Some(1987),
             tmdb: None,
+            imdb: None,
             season: None,
             episodes: vec![],
         });
@@ -716,7 +721,8 @@ pub mod tests {
         assert_eq!(app.waiting.len(), 1);
         app.answer(Ok(Response::Candidates(vec![Candidate {
             kind: MediaKind::Movie,
-            tmdb: 9,
+            tmdb: Some(9),
+            imdb: None,
             title: "Night Train".into(),
             year: Some(1995),
             overview: String::new(),
