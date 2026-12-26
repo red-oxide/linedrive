@@ -193,6 +193,10 @@ pub enum Stage {
     Review,
     Rip,
     Encode,
+    /// Listening to the episodes, to tell which is which.
+    Match,
+    /// Waiting for someone to check what listening found.
+    Confirm,
     File,
     Done,
     Cancelled,
@@ -204,11 +208,27 @@ impl Stage {
             Self::Review => "review",
             Self::Rip => "rip",
             Self::Encode => "encode",
+            Self::Match => "match",
+            Self::Confirm => "confirm",
             Self::File => "file",
             Self::Done => "done",
             Self::Cancelled => "cancelled",
         }
     }
+}
+
+/// Where checking guessed episode numbers against what's said has got to.
+/// Nothing is filed while it's `Waiting` or `Confirm`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Check {
+    #[default]
+    NotNeeded,
+    /// To be listened to, once ripped.
+    Waiting,
+    /// It found something else, or couldn't tell.
+    Confirm,
+    Settled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +244,8 @@ pub struct Job {
     #[serde(default)]
     pub candidates: Vec<Candidate>,
     pub decision: Decision,
+    #[serde(default)]
+    pub check: Check,
     /// Keep MakeMKV's lossless copy instead of encoding it.
     pub keep_original: bool,
     /// Replace files already in the library.
@@ -242,7 +264,9 @@ impl Job {
         }
         match self.wanted().map(|t| t.state).min() {
             Some(TitleState::Pending) => Stage::Rip,
+            Some(_) if self.check == Check::Confirm => Stage::Confirm,
             Some(TitleState::Ripped) => Stage::Encode,
+            Some(TitleState::Encoded) if self.check == Check::Waiting => Stage::Match,
             Some(TitleState::Encoded) => Stage::File,
             Some(TitleState::Filed) | None => Stage::Done,
         }
@@ -341,6 +365,8 @@ pub enum Request {
         job: u32,
         keep: bool,
     },
+    /// Starts a job in review; or takes its episode numbers as they are, if
+    /// they were being checked.
     Approve {
         job: u32,
         replace: bool,
@@ -482,6 +508,7 @@ mod tests {
             notes: vec![],
             candidates: vec![],
             decision: Decision::Review,
+            check: Check::NotNeeded,
             keep_original: false,
             replace: false,
             titles: vec![
@@ -493,6 +520,11 @@ mod tests {
         assert_eq!(job.stage(), Stage::Review);
         job.decision = Decision::Approved;
         assert_eq!(job.stage(), Stage::Encode);
+        job.check = Check::Confirm;
+        assert_eq!(job.stage(), Stage::Confirm);
+        job.check = Check::Waiting;
+        job.titles[2].state = TitleState::Encoded;
+        assert_eq!(job.stage(), Stage::Match);
         job.titles[2].state = TitleState::Filed;
         assert_eq!(job.stage(), Stage::Done);
     }

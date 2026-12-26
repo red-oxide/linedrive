@@ -19,6 +19,7 @@ use tracing_subscriber::EnvFilter;
 
 mod config;
 mod daemon;
+mod dialogue;
 mod discdb;
 mod drive;
 mod guess;
@@ -29,6 +30,7 @@ mod notify;
 mod process;
 mod server;
 mod store;
+mod subtitles;
 mod tmdb;
 
 use config::Config;

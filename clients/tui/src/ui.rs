@@ -75,6 +75,10 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             Some(Stage::Review) => {
                 "a approve   s search   S season   space skip   [ ] swap   + - episode   ? keys"
             }
+            Some(Stage::Confirm) => {
+                "a file them   [ ] swap   + - episode   space skip   L log   ? keys   q back"
+            }
+            Some(Stage::Match) => "a don't wait, file them   c cancel   L log   q back",
             Some(Stage::Done) => "L log   q back",
             Some(Stage::Cancelled) => "r reopen   L log   q back",
             Some(_) => "r retry   R rip again   c cancel   L log   q back",
@@ -87,7 +91,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
 fn color(job: &Job) -> Color {
     match job.stage() {
         _ if job.failure().is_some() => Color::Red,
-        Stage::Review => Color::Yellow,
+        Stage::Review | Stage::Confirm => Color::Yellow,
         Stage::Done => Color::Green,
         Stage::Cancelled => Color::DarkGray,
         _ => Color::Cyan,
@@ -98,6 +102,7 @@ fn progress(activity: &Activity) -> String {
     let doing = match activity.stage {
         Stage::Rip => "ripping",
         Stage::Encode => "encoding",
+        Stage::Match => "listening to the episodes",
         _ => "filing",
     };
     let eta = activity
@@ -130,6 +135,8 @@ pub fn job_status(snapshot: &Snapshot, job: &Job) -> String {
         Stage::Rip if !in_drive => "put the disc back in to go on ripping".into(),
         Stage::Rip => "about to rip".into(),
         Stage::Encode => "waiting to encode".into(),
+        Stage::Match => "waiting to check the episodes".into(),
+        Stage::Confirm => "check the episode numbers".into(),
         Stage::File => "waiting to file".into(),
         Stage::Done => "in the library".into(),
         Stage::Cancelled => "cancelled".into(),
@@ -215,7 +222,8 @@ fn job_view(frame: &mut Frame, app: &App, snapshot: &Snapshot, job: &Job, area: 
         ))
         .dim(),
     ];
-    if job.stage() == Stage::Review {
+    let asking = matches!(job.stage(), Stage::Review | Stage::Confirm);
+    if asking {
         about.extend(job.notes.iter().map(|n| Line::from(n.as_str()).yellow()));
     }
     for title in job.wanted() {
@@ -246,12 +254,12 @@ fn job_view(frame: &mut Frame, app: &App, snapshot: &Snapshot, job: &Job, area: 
             .iter()
             .find(|a| (a.job, a.title) == (job.id, t.index));
         let mut becomes = assignment(t, job.media.as_ref());
-        if t.wanted() && !t.sure && job.stage() == Stage::Review {
+        if t.wanted() && !t.sure && asking {
             becomes += "  ?";
         }
         if let Some(a) = now {
             becomes += &format!("  ({})", progress(a));
-        } else if t.wanted() && job.stage() != Stage::Review {
+        } else if t.wanted() && !asking {
             becomes += match t.state {
                 TitleState::Pending => "",
                 TitleState::Ripped => "  (ripped)",
@@ -263,7 +271,7 @@ fn job_view(frame: &mut Frame, app: &App, snapshot: &Snapshot, job: &Job, area: 
             Style::new().add_modifier(Modifier::DIM)
         } else if t.error.is_some() {
             Style::new().fg(Color::Red)
-        } else if !t.sure && job.stage() == Stage::Review {
+        } else if !t.sure && asking {
             Style::new().fg(Color::Yellow)
         } else {
             Style::new()
@@ -406,11 +414,13 @@ fn draw_popup(frame: &mut Frame, app: &App, popup: &Popup) {
             let wanted = job.wanted().count();
             let bytes = job.wanted().map(|t| t.bytes).sum();
             let unsure = job.wanted().filter(|t| !t.sure).count();
+            let ripped = job.stage() != Stage::Review;
             let mut lines = vec![
                 Line::from(job.name()).bold(),
                 Line::from(format!(
-                    "{wanted} title{} to rip, {}",
+                    "{wanted} title{} to {}, {}",
                     if wanted == 1 { "" } else { "s" },
+                    if ripped { "file" } else { "rip" },
                     gigabytes(bytes)
                 )),
             ];
@@ -422,7 +432,12 @@ fn draw_popup(frame: &mut Frame, app: &App, popup: &Popup) {
             }
             lines.push(Line::default());
             lines.push(Line::from("enter start   r replace existing   esc back").dim());
-            let area = popup_area(frame, "Rip this?", 56, lines.len() as u16);
+            let area = popup_area(
+                frame,
+                if ripped { "File this?" } else { "Rip this?" },
+                56,
+                lines.len() as u16,
+            );
             frame.render_widget(Paragraph::new(lines), area);
         }
         Popup::Cancel => {

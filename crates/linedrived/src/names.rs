@@ -224,7 +224,7 @@ fn fill(pieces: &[Piece], field: &dyn Fn(&str) -> Option<String>) -> (String, bo
 
 /// Takes out what file names can't have, on Windows clients too. What's left
 /// has no slash, so a title can't leave its folder.
-fn safe(value: &str) -> String {
+pub fn safe(value: &str) -> String {
     let cleaned: String = value
         .replace(": ", " - ")
         .chars()
