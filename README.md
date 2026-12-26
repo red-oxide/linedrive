@@ -80,8 +80,8 @@ can lose their HDR. They also need a drive that MakeMKV can read them with.
 
 Discs that TheDiscDb doesn't list are looked up online, with a free key for either
 [TMDb](https://www.themoviedb.org/settings/api) (`tmdbKeyFile`) or
-[OMDb](https://www.omdbapi.com/apikey.aspx) (`omdbKeyFile`). With both, TMDb is used
-unless `lookup = "omdb"`.
+[OMDb](https://www.omdbapi.com/apikey.aspx) (`omdbKeyFile`). With both, OMDb is used
+unless `lookup = "tmdb"`.
 
 | | TMDb | OMDb |
 | ----------------------------- | --------------- | ---------------------- |

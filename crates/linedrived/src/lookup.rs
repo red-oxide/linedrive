@@ -18,15 +18,14 @@ pub enum Lookup {
 }
 
 impl Lookup {
-    /// The one that's asked for, or else the one there's a key for; TMDb if
-    /// there are both, since it knows how long each episode is. `None`
-    /// without a key.
+    /// The one that's asked for, or else the one there's a key for; OMDb if
+    /// there are both. `None` without a key.
     pub fn new(config: &Config) -> Result<Option<Self>> {
         let (tmdb, omdb) = (&config.tmdb.key_file, &config.omdb.key_file);
         let service = match (config.lookup, tmdb, omdb) {
             (Some(service), ..) => service,
-            (None, Some(_), _) => Service::Tmdb,
-            (None, None, Some(_)) => Service::Omdb,
+            (None, _, Some(_)) => Service::Omdb,
+            (None, Some(_), None) => Service::Tmdb,
             (None, None, None) => return Ok(None),
         };
         Ok(Some(match service {
@@ -106,5 +105,34 @@ impl Lookup {
             (Self::Omdb(service), _, Some(id)) => service.season(id, season),
             _ => Ok(vec![]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omdb_comes_first_unless_told_otherwise() {
+        let key = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(key.path(), "k3y").unwrap();
+        let key = key.path().display();
+        let (tmdb, omdb) = (
+            format!("[tmdb]\nkey_file='{key}'\n"),
+            format!("[omdb]\nkey_file='{key}'\n"),
+        );
+        let pick = |top: &str, keys: &str| {
+            let config = format!(
+                "state_dir='a'\nstaging_dir='b'\n{top}\n[library]\nmovies='m'\nshows='s'\n{keys}"
+            );
+            let lookup = Lookup::new(&toml::from_str(&config).unwrap());
+            lookup.map(|l| l.map(|l| l.name()))
+        };
+        let both = format!("{tmdb}{omdb}");
+        assert_eq!(pick("", &both).unwrap(), Some("OMDb"));
+        assert_eq!(pick("lookup='tmdb'", &both).unwrap(), Some("TMDb"));
+        assert_eq!(pick("", &tmdb).unwrap(), Some("TMDb"));
+        assert_eq!(pick("", "").unwrap(), None);
+        assert!(pick("lookup='tmdb'", &omdb).is_err());
     }
 }

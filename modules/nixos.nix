@@ -127,7 +127,7 @@ in
       default = null;
       description = ''
         Where to look up discs that TheDiscDb doesn't list. Null is the one
-        there's a key for, or TMDb if there are both.
+        there's a key for, or OMDb if there are both.
       '';
     };
     tmdbKeyFile = secretOption "File holding a TMDb API key or read access token.";

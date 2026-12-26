@@ -18,7 +18,7 @@ state_dir   = "/var/lib/linedrive"
 
 # Where to look the others up, if there's a key for both. OMDb goes by IMDb ids,
 # and doesn't say how long episodes are.
-# lookup = "tmdb"
+# lookup = "omdb"
 
 [library]
 movies = "/srv/media/Movies"
