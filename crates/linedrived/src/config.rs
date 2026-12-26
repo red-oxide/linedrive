@@ -44,6 +44,8 @@ pub struct Config {
     pub encode: Encode,
     #[serde(default)]
     pub tmdb: Tmdb,
+    /// Checks guessed episode numbers by listening. Off without this.
+    pub listen: Option<Listen>,
     pub ntfy: Option<Ntfy>,
 }
 
@@ -60,6 +62,9 @@ pub struct Tools {
     pub makemkvcon: PathBuf,
     pub handbrake: PathBuf,
     pub ffprobe: PathBuf,
+    /// These two are only needed for `[listen]`.
+    pub ffmpeg: PathBuf,
+    pub whisper: PathBuf,
 }
 
 impl Default for Tools {
@@ -68,6 +73,8 @@ impl Default for Tools {
             makemkvcon: "makemkvcon".into(),
             handbrake: "HandBrakeCLI".into(),
             ffprobe: "ffprobe".into(),
+            ffmpeg: "ffmpeg".into(),
+            whisper: "whisper-cli".into(),
         }
     }
 }
@@ -147,10 +154,43 @@ impl Default for Tmdb {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Listen {
+    /// A whisper.cpp model, e.g. `ggml-base.en.bin`.
+    pub model: PathBuf,
+    /// Two letters, as whisper and OpenSubtitles have it.
+    #[serde(default = "english")]
+    pub language: String,
+    /// Where to get subtitles to compare with. Without it, only those already
+    /// in the state folder's `subtitles` are used.
+    pub opensubtitles: Option<OpenSubtitles>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenSubtitles {
+    /// File holding an API key.
+    pub key_file: PathBuf,
+    pub username: Option<String>,
+    /// File holding the password.
+    pub password_file: Option<PathBuf>,
+    #[serde(default = "opensubtitles_url")]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ntfy {
     /// The topic's URL, e.g. `https://ntfy.example.org/discs`.
     pub url: String,
     pub token_file: Option<PathBuf>,
+}
+
+fn english() -> String {
+    "en".into()
+}
+
+fn opensubtitles_url() -> String {
+    "https://api.opensubtitles.com/api/v1".into()
 }
 
 fn default_socket() -> PathBuf {

@@ -25,6 +25,8 @@ let
     makemkv = cfg.makemkvKeyFile;
     tmdb = cfg.tmdbKeyFile;
     ntfy = cfg.ntfy.tokenFile;
+    opensubtitles-key = cfg.listen.opensubtitles.keyFile;
+    opensubtitles-password = cfg.listen.opensubtitles.passwordFile;
   };
 
   # A string rather than a path, so a secret isn't copied into the store.
@@ -116,6 +118,43 @@ in
     makemkvKeyFile = secretOption "File holding MakeMKV's registration or beta key.";
     tmdbKeyFile = secretOption "File holding a TMDb API key or read access token.";
 
+    listen = {
+      enable = lib.mkEnableOption ''
+        listening to episodes whose numbers are only guesses, to compare them
+        with subtitles before they're filed
+      '';
+
+      package = mkOption {
+        type = types.package;
+        default = pkgs.whisper-cpp;
+        defaultText = lib.literalExpression "pkgs.whisper-cpp";
+        description = "whisper.cpp, which does the listening.";
+      };
+
+      model = mkOption {
+        type = types.path;
+        default = pkgs.fetchurl {
+          url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin";
+          hash = "sha256-oDd5yG3zMjB19eeWyyzlAp8A7Ihp7uP9+4l6/jbG0AI=";
+        };
+        defaultText = lib.literalExpression "ggml-base.en.bin (142 MiB)";
+        description = "whisper.cpp model. The default only knows English.";
+      };
+
+      opensubtitles = {
+        keyFile = secretOption ''
+          File holding an OpenSubtitles API key. Without one, only subtitles
+          already in ${stateDir}/subtitles are used.
+        '';
+        username = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "OpenSubtitles username.";
+        };
+        passwordFile = secretOption "File holding the OpenSubtitles password.";
+      };
+    };
+
     ntfy = {
       url = mkOption {
         type = types.nullOr types.str;
@@ -165,6 +204,14 @@ in
         assertion = cfg.ntfy.tokenFile == null || cfg.ntfy.url != null;
         message = "services.linedrive.ntfy.tokenFile needs services.linedrive.ntfy.url.";
       }
+      {
+        assertion =
+          let
+            inherit (cfg.listen.opensubtitles) keyFile username passwordFile;
+          in
+          (username == null) == (passwordFile == null) && (username == null || keyFile != null);
+        message = "services.linedrive.listen.opensubtitles needs a keyFile, and username and passwordFile together.";
+      }
     ];
 
     services.linedrive.settings = {
@@ -176,7 +223,25 @@ in
         makemkvcon = lib.getExe' cfg.makemkvPackage "makemkvcon";
         handbrake = lib.getExe' cfg.handbrakePackage "HandBrakeCLI";
         ffprobe = lib.getExe' pkgs.ffmpeg-headless "ffprobe";
+      }
+      // lib.optionalAttrs cfg.listen.enable {
+        ffmpeg = lib.getExe' pkgs.ffmpeg-headless "ffmpeg";
+        whisper = lib.getExe' cfg.listen.package "whisper-cli";
       };
+      listen = lib.mkIf cfg.listen.enable (
+        {
+          model = "${cfg.listen.model}";
+        }
+        // lib.optionalAttrs (cfg.listen.opensubtitles.keyFile != null) {
+          opensubtitles = {
+            key_file = credential "opensubtitles-key";
+          }
+          // lib.optionalAttrs (cfg.listen.opensubtitles.username != null) {
+            inherit (cfg.listen.opensubtitles) username;
+            password_file = credential "opensubtitles-password";
+          };
+        }
+      );
       encode = lib.filterAttrs (_: args: args != null) cfg.encode;
       names = lib.filterAttrs (_: name: name != null) cfg.names;
       makemkv = lib.mkIf (cfg.makemkvKeyFile != null) { key_file = credential "makemkv"; };
