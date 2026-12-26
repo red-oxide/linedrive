@@ -77,7 +77,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             }
             Some(Stage::Done) => "L log   q back",
             Some(Stage::Cancelled) => "r reopen   L log   q back",
-            Some(_) => "r retry   c cancel   L log   q back",
+            Some(_) => "r retry   R rip again   c cancel   L log   q back",
         };
         Line::from(keys).dim()
     };
@@ -340,6 +340,7 @@ const HELP: &[(&str, &str)] = &[
     ("x", "file it as an extra"),
     ("e", "encode, or keep the original video"),
     ("r", "retry what failed, or reopen a cancelled job"),
+    ("R", "rip what failed again, from the disc"),
     ("c", "cancel the job"),
     ("L", "the job's log"),
     ("o  R", "eject; read the disc again (from the list)"),

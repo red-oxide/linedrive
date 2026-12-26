@@ -21,7 +21,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use linedrive_api::{
     Activity, Assignment, Candidate, Decision, Disc, Drive as DriveInfo, DriveState, Failure, Job,
-    Media, MediaKind, Request, Response, Snapshot, Stage, Title, TitleState,
+    Media, MediaKind, Request, Response, Snapshot, Stage, Staged, Title, TitleState,
 };
 use tracing::{error, info, warn};
 
@@ -409,7 +409,8 @@ impl Daemon {
                     } else {
                         TitleState::Ripped
                     };
-                    t.file = Some(file);
+                    t.rip = Some(file);
+                    t.encode = None;
                 });
             }
         }
@@ -487,7 +488,7 @@ impl Daemon {
         title: &Title,
         drive: &Path,
         progress: &mut dyn FnMut(f32),
-    ) -> Result<PathBuf> {
+    ) -> Result<Staged> {
         let folder = self.staging(job.id).join(format!("title-{}", title.index));
         // Whatever an interrupted rip left.
         if folder.exists() {
@@ -540,11 +541,11 @@ impl Daemon {
             .with_context(|| format!("MakeMKV saved nothing: {}", report.last_words()))?;
         process::check_length(&self.config.tools.ffprobe, &file, title.seconds)
             .context("the rip")?;
-        Ok(file)
+        process::settle(&file)
     }
 
-    fn encode(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<PathBuf> {
-        let from = title.file.as_ref().context("its rip is gone")?;
+    fn encode(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<Staged> {
+        let from = title.rip.as_ref().context("its rip is gone")?;
         let to = self
             .staging(job.id)
             .join(format!("title-{}", title.index))
@@ -552,7 +553,7 @@ impl Daemon {
         let mut command = Command::new(&self.config.tools.handbrake);
         command
             .arg("--input")
-            .arg(from)
+            .arg(&from.path)
             .arg("--output")
             .arg(&to)
             .args(["--format", "av_mkv"])
@@ -573,11 +574,15 @@ impl Daemon {
         ensure!(status.success(), "HandBrake failed ({status}); see the log");
         process::check_length(&self.config.tools.ffprobe, &to, title.seconds)
             .context("the encode")?;
-        Ok(to)
+        process::settle(&to)
     }
 
     fn file(&self, job: &Job, title: &Title, progress: &mut dyn FnMut(f32)) -> Result<PathBuf> {
-        let from = title.file.as_ref().context("its file is gone")?;
+        let from = title
+            .encode
+            .as_ref()
+            .or(title.rip.as_ref())
+            .context("its file is gone")?;
         let media = job.media.as_ref().context("nobody said what it is")?;
         let to = library::destination(&self.config.library, &self.config.names, media, title)
             .context("that name can't be used")?;
@@ -587,7 +592,7 @@ impl Daemon {
         };
         library::deliver(
             root,
-            from,
+            &from.path,
             &to,
             job.replace,
             &|| !self.approved(job.id),
@@ -626,12 +631,15 @@ impl Daemon {
                 drop(self.changed.wait_timeout(state, self.poll));
                 continue;
             };
+            if self.step_back(&job, &title) {
+                continue;
+            }
             if stage == Stage::Encode {
                 let result = self.step(&job, &title, stage, |p| self.encode(&job, &title, p));
                 if let Some(file) = result {
                     self.update_title(job.id, title.index, |t| {
                         t.state = TitleState::Encoded;
-                        t.file = Some(file);
+                        t.encode = Some(file);
                     });
                 }
             } else {
@@ -643,10 +651,49 @@ impl Daemon {
         }
     }
 
+    /// If what a title's next step needs is gone or damaged, puts the title
+    /// back to the last step that's still good, and returns true.
+    fn step_back(&self, job: &Job, title: &Title) -> bool {
+        let whole = |file: &Option<Staged>| file.as_ref().is_some_and(process::is_whole);
+        let needed = if title.encode.is_some() {
+            &title.encode
+        } else {
+            &title.rip
+        };
+        if whole(needed) {
+            return false;
+        }
+        let rip = whole(&title.rip);
+        self.update_title(job.id, title.index, |t| {
+            t.encode = None;
+            t.error = None;
+            if rip {
+                t.state = TitleState::Ripped;
+            } else {
+                t.state = TitleState::Pending;
+                t.rip = None;
+            }
+        });
+        let message = if rip {
+            format!(
+                "title {}'s encode was damaged; encoding it again",
+                title.index
+            )
+        } else {
+            format!(
+                "title {}'s rip was damaged; put the disc in to rip it again",
+                title.index
+            )
+        };
+        self.notifier.send(&job.name(), &message);
+        true
+    }
+
     fn filed(&self, id: u32, index: u32, path: PathBuf) {
         self.update_title(id, index, |t| {
             t.state = TitleState::Filed;
-            t.file = None;
+            t.rip = None;
+            t.encode = None;
             t.filed = Some(path);
         });
         _ = fs::remove_dir_all(self.staging(id).join(format!("title-{index}")));
@@ -953,7 +1000,9 @@ impl Daemon {
                     Ok(())
                 })
             }
-            Request::Retry { job } => {
+            Request::Retry { job, rip } => {
+                let busy = self.lock().activity.iter().any(|a| a.job == job);
+                ensure!(!rip || !busy, "job {job} is busy; try once it stops");
                 self.update(job, |job| {
                     if job.decision == Decision::Cancelled {
                         job.decision = Decision::Review;
@@ -961,7 +1010,11 @@ impl Daemon {
                     }
                     ensure!(job.failure().is_some(), "nothing in job {} failed", job.id);
                     for title in &mut job.titles {
-                        title.error = None;
+                        if title.error.take().is_some() && rip {
+                            title.state = TitleState::Pending;
+                            title.rip = None;
+                            title.encode = None;
+                        }
                     }
                     Ok(())
                 })?;
@@ -976,7 +1029,8 @@ impl Daemon {
                     job.decision = Decision::Cancelled;
                     for title in &mut job.titles {
                         title.error = None;
-                        title.file = None;
+                        title.rip = None;
+                        title.encode = None;
                         if title.state != TitleState::Filed {
                             title.state = TitleState::Pending;
                         }

@@ -42,7 +42,12 @@ enum Command {
         replace: bool,
     },
     /// Try what failed again, or reopen a cancelled job.
-    Retry { job: u32 },
+    Retry {
+        job: u32,
+        /// Rip what failed again, from the disc.
+        #[arg(long)]
+        rip: bool,
+    },
     /// Stop a job and delete what isn't filed yet.
     Cancel { job: u32 },
     /// Forget a finished or cancelled job.
@@ -92,7 +97,7 @@ fn run(client: &Client, command: Command) -> Result<()> {
             return Ok(());
         }
         Command::Approve { job, replace } => Request::Approve { job, replace },
-        Command::Retry { job } => Request::Retry { job },
+        Command::Retry { job, rip } => Request::Retry { job, rip },
         Command::Cancel { job } => Request::Cancel { job },
         Command::Remove { job } => Request::Remove { job },
         Command::Eject { drive } => Request::Eject { drive },

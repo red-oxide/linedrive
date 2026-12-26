@@ -189,7 +189,15 @@ impl App {
                 }];
             }
             KeyCode::Char('?') => self.popup = Some(Popup::Help),
-            KeyCode::Char('r') => return vec![Request::Retry { job: id }],
+            KeyCode::Char('r') => {
+                return vec![Request::Retry {
+                    job: id,
+                    rip: false,
+                }];
+            }
+            KeyCode::Char('R') if job.failure().is_some() => {
+                return vec![Request::Retry { job: id, rip: true }];
+            }
             KeyCode::Char('c') if !matches!(job.stage(), Stage::Done | Stage::Cancelled) => {
                 self.popup = Some(Popup::Cancel);
             }
@@ -529,7 +537,8 @@ pub mod tests {
             sure: index != 2,
             state: TitleState::Pending,
             error: None,
-            file: None,
+            rip: None,
+            encode: None,
             filed: None,
         }
     }

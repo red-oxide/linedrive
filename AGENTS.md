@@ -34,6 +34,8 @@ linedrive is; this file covers how to work on it.
 - **Nothing rips without approval.** No setting or shortcut may skip it.
 - **Save before moving on.** A step's result is saved in the job before the next
   starts, so a crash never repeats finished work.
+- **Settle before saving.** A file is synced to disk (`process::settle`) before
+  the job says it's finished, and checked (`step_back`) before it's used.
 - **Don't trust exit codes.** MakeMKV and HandBrake both report success on
   failures. Check what they made.
 - **Never hold the state lock** while touching the library, the network or a

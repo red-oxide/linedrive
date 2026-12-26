@@ -132,6 +132,14 @@ pub struct Failure {
     pub retry_at: Option<u64>,
 }
 
+/// A finished file in the staging folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Staged {
+    pub path: PathBuf,
+    /// Its size when it was finished, to tell if it's still whole.
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Title {
     /// MakeMKV's title number.
@@ -154,8 +162,12 @@ pub struct Title {
     pub sure: bool,
     pub state: TitleState,
     pub error: Option<Failure>,
-    /// The rip or encode in the staging folder.
-    pub file: Option<PathBuf>,
+    /// MakeMKV's rip, kept until the title is filed.
+    #[serde(default)]
+    pub rip: Option<Staged>,
+    /// HandBrake's encode of it.
+    #[serde(default)]
+    pub encode: Option<Staged>,
     /// Where it was filed in the library.
     pub filed: Option<PathBuf>,
 }
@@ -335,6 +347,9 @@ pub enum Request {
     },
     Retry {
         job: u32,
+        /// Start what failed over from the disc, not from its last good step.
+        #[serde(default)]
+        rip: bool,
     },
     Cancel {
         job: u32,
@@ -446,7 +461,8 @@ mod tests {
             sure: true,
             state,
             error: None,
-            file: None,
+            rip: None,
+            encode: None,
             filed: None,
         }
     }

@@ -526,7 +526,8 @@ pub mod tests {
             sure: false,
             state: TitleState::Pending,
             error: None,
-            file: None,
+            rip: None,
+            encode: None,
             filed: None,
         }
     }

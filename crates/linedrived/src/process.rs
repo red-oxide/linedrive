@@ -15,6 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use linedrive_api::Staged;
 
 /// How often a running tool is checked on.
 const TICK: Duration = Duration::from_millis(250);
@@ -169,6 +170,29 @@ pub fn check_length(ffprobe: &Path, file: &Path, seconds: u32) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Makes sure a finished file is on the disk itself, and not only in memory,
+/// before anything is recorded about it.
+pub fn settle(path: &Path) -> Result<Staged> {
+    let sync = || -> std::io::Result<u64> {
+        let file = File::open(path)?;
+        file.sync_all()?;
+        if let Some(folder) = path.parent() {
+            File::open(folder)?.sync_all()?;
+        }
+        Ok(file.metadata()?.len())
+    };
+    let bytes = sync().with_context(|| format!("saving {}", path.display()))?;
+    Ok(Staged {
+        path: path.to_owned(),
+        bytes,
+    })
+}
+
+/// Whether a file is still there, at the size it was finished with.
+pub fn is_whole(file: &Staged) -> bool {
+    std::fs::metadata(&file.path).is_ok_and(|m| m.is_file() && m.len() == file.bytes)
 }
 
 #[cfg(test)]

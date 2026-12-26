@@ -61,7 +61,10 @@ impl Store {
         let mut file = File::create(&new)?;
         file.write_all(&serde_json::to_vec_pretty(job)?)?;
         file.sync_all()?;
-        fs::rename(&new, &path).with_context(|| format!("saving {}", path.display()))
+        fs::rename(&new, &path)
+            // The rename itself is only on disk once its folder is.
+            .and_then(|()| File::open(self.dir.join("jobs"))?.sync_all())
+            .with_context(|| format!("saving {}", path.display()))
     }
 
     pub fn remove(&self, id: u32) -> Result<()> {

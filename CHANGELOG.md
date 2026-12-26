@@ -19,4 +19,7 @@ All notable changes to linedrive. The format follows
 - An index of known discs from TheDiscDb.
 - Templates for how movies, episodes and extras are named, and
   `linedrived check` to try them.
+- Rips and encodes are written to the disk itself before they count as done, and
+  one that's since been damaged is made again.
+- `linedrive retry --rip`, or `R`, to start what failed over from the disc.
 - `services.linedrive` for NixOS, and HandBrake with Intel QSV.

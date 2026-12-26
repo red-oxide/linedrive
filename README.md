@@ -23,7 +23,8 @@ It's a daemon (`linedrived`) next to the optical drive and a terminal client
   "play all" order, runtimes, and where the previous disc ended.
 - **Never starts over.** Each title's progress is saved after every step. A failed
   encode is retried without the disc, and a scratched title doesn't cost you the
-  others.
+  others. If a finished rip or encode is damaged since, the title goes back to
+  the last step that's still good.
 - **Doesn't get stuck.** A tool that goes silent is stopped, and the error says
   which one and why.
 - **Checks the results.** HandBrake reports success on a rip that was cut short,

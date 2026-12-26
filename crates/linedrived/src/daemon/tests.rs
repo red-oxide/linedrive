@@ -243,7 +243,7 @@ fn a_bad_title_keeps_the_disc_and_only_it_is_ripped_again() {
 
     rig.untouch("scratched-1");
     fs::write(rig.dir.path().join("calls"), "").unwrap();
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
     let calls = fs::read_to_string(rig.dir.path().join("calls")).unwrap();
     assert_eq!(calls.lines().count(), 1, "{calls}");
@@ -259,7 +259,7 @@ fn a_failed_encode_is_retried_without_the_disc() {
     rig.wait("eject", |s| s.drives[0].state == DriveState::Empty);
     assert_eq!(rig.wait_failure(1).stage, Stage::Encode);
     rig.untouch("no-gpu");
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
 }
 
@@ -289,7 +289,7 @@ fn a_missing_library_is_not_made_and_is_tried_again_later() {
     assert_eq!(failure.stage, Stage::File);
     assert!(failure.retry_at.is_some());
     fs::create_dir(rig.dir.path().join("Shows")).unwrap();
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
 }
 
@@ -307,7 +307,87 @@ fn a_restart_picks_up_where_it_stopped() {
     // A second daemon on the same state, as after a crash.
     let empty = Arc::new(Mutex::new(Tray::Empty));
     rig.daemon = Rig::boot(rig.dir.path(), "", &empty);
-    rig.ok(Request::Retry { job: 1 });
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(rig.library().len(), 3);
+}
+
+/// Rips and encodes with the library away, so everything waits to be filed.
+fn waiting_to_file() -> Rig {
+    let rig = Rig::new("");
+    fs::remove_dir(rig.dir.path().join("Shows")).unwrap();
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("filing to fail", |s| {
+        s.activity.is_empty()
+            && s.jobs[0].wanted().all(|t| {
+                let failed = t.error.as_ref().is_some_and(|e| e.stage == Stage::File);
+                t.state == TitleState::Encoded && failed
+            })
+    });
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig
+}
+
+#[test]
+fn a_damaged_encode_is_made_again_from_the_rip() {
+    let rig = waiting_to_file();
+    let staging = rig.daemon.staging(1);
+    fs::write(staging.join("title-0/encoded.mkv"), "").unwrap();
+    fs::remove_file(staging.join("title-1/encoded.mkv")).unwrap();
+    fs::create_dir(rig.dir.path().join("Shows")).unwrap();
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.wait_stage(1, Stage::Done);
+    let first = "Shows/Some Show/Season 02/Some Show S02E01.mkv";
+    let filed = fs::read_to_string(rig.dir.path().join(first)).unwrap();
+    assert_eq!(filed, "2520");
+}
+
+#[test]
+fn a_damaged_rip_waits_for_the_disc() {
+    let rig = waiting_to_file();
+    fs::remove_dir_all(rig.daemon.staging(1).join("title-2")).unwrap();
+    fs::create_dir(rig.dir.path().join("Shows")).unwrap();
+    fs::write(rig.dir.path().join("calls"), "").unwrap();
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.wait("the others", |_| rig.library().len() == 2);
+    rig.wait_stage(1, Stage::Rip);
+    rig.insert();
+    rig.wait_stage(1, Stage::Done);
+    let calls = fs::read_to_string(rig.dir.path().join("calls")).unwrap();
+    assert_eq!(calls.matches(" mkv ").count(), 1, "{calls}");
+}
+
+#[test]
+fn a_retry_can_start_over_from_the_disc() {
+    let rig = Rig::new("");
+    rig.touch("no-gpu");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("all to fail", |s| {
+        s.activity.is_empty() && s.jobs[0].wanted().all(|t| t.error.is_some())
+    });
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig.untouch("no-gpu");
+    rig.ok(Request::Retry { job: 1, rip: true });
+    assert_eq!(rig.daemon.job(1).unwrap().stage(), Stage::Rip);
+    rig.insert();
+    rig.wait_stage(1, Stage::Done);
+}
+
+#[test]
+fn a_crash_after_filing_does_not_stop_the_job() {
+    let mut rig = waiting_to_file();
+    // As if title 0 had arrived, and the power went before that was saved.
+    let folder = rig.dir.path().join("Shows/Some Show/Season 02");
+    fs::create_dir_all(&folder).unwrap();
+    let encoded = rig.daemon.staging(1).join("title-0/encoded.mkv");
+    fs::copy(encoded, folder.join("Some Show S02E01.mkv")).unwrap();
+    let empty = Arc::new(Mutex::new(Tray::Empty));
+    rig.daemon = Rig::boot(rig.dir.path(), "", &empty);
+    rig.ok(Request::Retry { job: 1, rip: false });
     rig.wait_stage(1, Stage::Done);
     assert_eq!(rig.library().len(), 3);
 }
