@@ -145,7 +145,8 @@ than these, so expect a little worse. Or have linedrive check it:
 ## Listening
 
 With `listen.enable`, linedrive listens to episodes whose numbers are only
-guesses. Once the disc is ripped, it transcribes six minutes of each with
+guesses. Once the disc is ripped, it reads each one's captions if the disc has them
+as text, and otherwise transcribes six minutes of it with
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp), on your machine, and
 compares that with the season's subtitles. If the numbers were right, the files are
 filed. If not, or if it can't tell, it puts right what it can and asks you before
@@ -164,7 +165,8 @@ services.linedrive.listen = {
 
 The subtitles come from [OpenSubtitles](https://www.opensubtitles.com), which limits
 how many a free account may download a day. linedrive downloads as few as it can and
-keeps them. You can also put your own in
+keeps them. If they run out, press `t` the next
+day to listen again. You can also put your own in
 `/var/lib/linedrive/subtitles/Show (Year)/S01E02.srt`, and need no account.
 
 ## Credits

@@ -385,6 +385,10 @@ pub enum Request {
         #[serde(default)]
         rip: bool,
     },
+    /// Checks a job's episode numbers by listening once more.
+    Listen {
+        job: u32,
+    },
     Cancel {
         job: u32,
     },

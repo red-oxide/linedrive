@@ -208,6 +208,15 @@ impl App {
             {
                 self.popup = Some(Popup::Approve { replace: false });
             }
+            KeyCode::Char('t') if job.stage() == Stage::Confirm => {
+                return vec![Request::Listen { job: id }];
+            }
+            KeyCode::Char('S') if job.stage() == Stage::Confirm => {
+                self.popup = Some(Popup::Input {
+                    ask: Ask::Season,
+                    text: String::new(),
+                });
+            }
             key if job.stage() == Stage::Confirm => {
                 return self.assign_key(&job, MediaKind::Show, key);
             }
@@ -482,6 +491,13 @@ impl App {
                     self.error = Some("Type a season, or a season and first episode: 3 5".into());
                     return vec![];
                 };
+                if job.stage() == Stage::Confirm {
+                    let Some(&first) = numbers.get(1) else {
+                        self.error = Some("Type the first episode as well: 8 16".into());
+                        return vec![];
+                    };
+                    return number_from(job, season, first);
+                }
                 vec![Request::Identify {
                     job: id,
                     kind: MediaKind::Show,
@@ -507,6 +523,29 @@ impl App {
             }
         }
     }
+}
+
+/// Numbers a disc's episodes in order from `first`.
+fn number_from(job: &Job, season: u16, first: u16) -> Vec<Request> {
+    let mut next = first;
+    let mut out = Vec::new();
+    for title in &job.titles {
+        let Assignment::Episode { number, last, .. } = title.assignment else {
+            continue;
+        };
+        let more = last.map_or(0, |last| last.saturating_sub(number));
+        out.push(Request::Assign {
+            job: job.id,
+            title: title.index,
+            assignment: Assignment::Episode {
+                season,
+                number: next,
+                last: last.map(|_| next.saturating_add(more)),
+            },
+        });
+        next = next.saturating_add(more).saturating_add(1);
+    }
+    out
 }
 
 /// One past the last episode on the disc.
@@ -767,8 +806,25 @@ pub mod tests {
         }
         assert_eq!(press(&mut app, "\n+"), [assign(1, episode(2))]);
         // The disc is done with, so what it is can't change.
-        assert_eq!(press(&mut app, "sSne"), []);
+        assert_eq!(press(&mut app, "sne"), []);
         assert!(app.popup.is_none());
+        let from = |title, number| {
+            assign(
+                title,
+                Assignment::Episode {
+                    season: 8,
+                    number,
+                    last: None,
+                },
+            )
+        };
+        assert_eq!(
+            press(&mut app, "S8 16\n"),
+            [from(1, 16), from(2, 17), from(3, 18)]
+        );
+        assert_eq!(press(&mut app, "S8\n"), []);
+        assert!(app.error.is_some());
+        assert_eq!(press(&mut app, "t"), [Request::Listen { job: 7 }]);
         assert_eq!(
             press(&mut app, "ay"),
             [Request::Approve {

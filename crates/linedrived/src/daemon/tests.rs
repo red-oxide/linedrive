@@ -486,6 +486,35 @@ fn wrong_numbers_are_put_right_and_wait() {
 }
 
 #[test]
+fn a_disc_from_the_end_of_the_season_is_found() {
+    let rig = listening([7, 8, 9], &[]);
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert_eq!(episode_numbers(&job), [7, 8, 9]);
+    assert!(job.wanted().all(|t| t.sure));
+}
+
+#[test]
+fn a_job_can_be_listened_to_again() {
+    let rig = listening([1, 2, 3], &[1, 2, 3]);
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert!(job.wanted().all(|t| !t.sure));
+    // As when more subtitles can be downloaded the next day.
+    for number in 1..=3u16 {
+        let path = format!("state/subtitles/Some Show/S02E0{number}.srt");
+        let text = dialogue::tests::dialogue(number.into(), 3000).join(" ");
+        fs::write(rig.dir.path().join(path), text).unwrap();
+    }
+    rig.ok(Request::Listen { job: 1 });
+    rig.wait_stage(1, Stage::Done);
+    let log = fs::read_to_string(rig.dir.path().join("state/logs/1.log")).unwrap();
+    assert!(log.contains("runs: episode 1 "), "{log}");
+    assert!(
+        rig.error(Request::Listen { job: 1 })
+            .contains("isn't waiting")
+    );
+}
+
+#[test]
 fn what_cannot_be_placed_is_asked_about() {
     let rig = listening([2, 1, 3], &[3]);
     let job = rig.wait_stage(1, Stage::Confirm);

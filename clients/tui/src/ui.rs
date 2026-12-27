@@ -76,7 +76,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
                 "a approve   s search   S season   space skip   [ ] swap   + - episode   ? keys"
             }
             Some(Stage::Confirm) => {
-                "a file them   [ ] swap   + - episode   space skip   L log   ? keys   q back"
+                "a file them   S number from   [ ] swap   + - episode   t listen again   ? keys"
             }
             Some(Stage::Match) => "a don't wait, file them   c cancel   L log   q back",
             Some(Stage::Done) => "L log   q back",
@@ -347,6 +347,7 @@ const HELP: &[(&str, &str)] = &[
     ("2", "two episodes in one title, or just one"),
     ("x", "file it as an extra"),
     ("e", "encode, or keep the original video"),
+    ("t", "check a show's episodes by listening again"),
     ("r", "retry what failed, or reopen a cancelled job"),
     ("R", "rip what failed again, from the disc"),
     ("c", "cancel the job"),
