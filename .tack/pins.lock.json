@@ -18,27 +18,27 @@
     "type": "github",
     "owner": "red-oxide",
     "repo": "devfmt",
-    "rev": "f60873e36c85bd063e1b610c52ace870abfff99c",
-    "narHash": "sha256-sV5P+kY8wyQ07I+uG25MhQqz9cmMeDappGnDESlbvm0=",
-    "lastModified": 1798250787,
+    "rev": "3491a8a522674f2c2fcef090115e92ec78f39bba",
+    "narHash": "sha256-JNPb9Ekzb17tUViAr3eH5RhrWaMkKxa792cF7LIy4Xg=",
+    "lastModified": 1798349663,
     "public": true
   },
   "fenix": {
     "type": "github",
     "owner": "nix-community",
     "repo": "fenix",
-    "rev": "757b2ac18143970ba45009f8d809ea76bcc59f10",
-    "narHash": "sha256-WL2OgzSqwHhEZ4HJlI2k4GCI8+ibVhZ8uygg5vvNmo0=",
-    "lastModified": 1797947096,
+    "rev": "c29c9fd2322467c490bd254fbc8bd44c25051aa3",
+    "narHash": "sha256-1ho33fVBwXYfoSXGH1KFuC+WZP7ZDdOdvb2LL6IYo8I=",
+    "lastModified": 1798288973,
     "public": true
   },
   "nixpkgs": {
     "type": "github",
     "owner": "nixos",
     "repo": "nixpkgs",
-    "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
-    "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
-    "lastModified": 1797460341,
+    "rev": "08188e72276848880a783b2a36619fe3766f3173",
+    "narHash": "sha256-RyqXT19cGiIB62mtaHsO+FqelbvC+LbF0q211xQyCxY=",
+    "lastModified": 1798271609,
     "public": true
   }
 }
