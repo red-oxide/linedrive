@@ -11,6 +11,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
@@ -847,28 +848,24 @@ impl Daemon {
             )?);
         }
 
-        // Compare with the episodes it's thought to hold, then its neighbors,
-        // nearest first. Downloads are scarce, so stop as soon as it's clear.
-        let mut candidates: Vec<u16> = if media.season == Some(season) && !media.episodes.is_empty()
-        {
+        let candidates: Vec<u16> = if media.season == Some(season) && !media.episodes.is_empty() {
             media.episodes.iter().map(|e| e.number).collect()
         } else {
-            (1..=highest.saturating_add(6)).collect()
+            // Asking for one that doesn't exist costs no download.
+            (1..=highest.saturating_add(6).max(30)).collect()
         };
-        let away = |n: u16| lowest.saturating_sub(n).max(n.saturating_sub(highest));
-        candidates.sort_by_key(|&n| (away(n), n));
-        let mut allowed = episodes.len() + 8;
+        let disc: Vec<u16> = episodes.iter().map(|e| e.2).collect();
+        let mut allowed = episodes.len() * 2 + 8;
         let mut matcher = Matcher::new(&transcripts);
         let mut session = Session::default();
         let mut found = vec![None; episodes.len()];
+        let mut tried = Vec::new();
         let mut trouble = None;
         let mut compared = 0;
-        for number in candidates {
-            // Every number it's thought to hold is compared before any match
-            // is believed, so a near miss has its rival there.
-            if away(number) > 0 && found.iter().all(Option::is_some) {
-                break;
-            }
+        while found.iter().any(Option::is_none)
+            && let Some(number) = dialogue::next_to_compare(&candidates, &tried, &disc, &found)
+        {
+            tried.push(number);
             if cancelled() {
                 return Err(Cancelled.into());
             }
@@ -894,6 +891,8 @@ impl Daemon {
                 }
             }
         }
+
+        write!(log, "{}", matcher.report())?;
 
         let mut notes = Vec::new();
         let mut changed = Vec::new();
@@ -1331,6 +1330,19 @@ impl Daemon {
                     Ok(())
                 })?;
                 Ok(Response::Ok)
+            }
+            Request::Listen { job } => {
+                ensure!(self.subtitles.is_some(), "listening isn't set up");
+                self.update(job, |job| {
+                    ensure!(
+                        job.stage() == Stage::Confirm,
+                        "job {} isn't waiting for its episode numbers",
+                        job.id
+                    );
+                    job.check = Check::Waiting;
+                    job.notes.clear();
+                    Ok(Response::Ok)
+                })
             }
             Request::Cancel { job: id } => {
                 self.update(id, |job| {

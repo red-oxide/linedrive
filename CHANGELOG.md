@@ -23,6 +23,6 @@ All notable changes to linedrive. The format follows
   one that's since been damaged is made again.
 - Looking discs up on OMDb instead of TMDb, and `{imdb}` in names.
 - Listening to episodes whose numbers are guesses, and comparing them with
-  subtitles before filing (`listen`).
+  subtitles before filing (`listen`). `linedrive listen`, or `t`, does it again.
 - `linedrive retry --rip`, or `R`, to start what failed over from the disc.
 - `services.linedrive` for NixOS, and HandBrake with Intel QSV.
