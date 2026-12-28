@@ -18,7 +18,7 @@ _: {
           config.treefmt.build.wrapper
           pkgs.cargo-deny
           pkgs.ffmpeg-headless
-          pkgs.handbrake
+          (config.packages.handbrake-qsv or pkgs.handbrake)
           pkgs.just
           pkgs.reuse
         ];
