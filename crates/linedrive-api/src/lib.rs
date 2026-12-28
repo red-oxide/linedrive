@@ -175,6 +175,9 @@ pub struct Title {
     pub encode: Option<Staged>,
     /// Where it was filed in the library.
     pub filed: Option<PathBuf>,
+    /// What it was to become, if it failed and the job went on without it.
+    #[serde(default)]
+    pub left_out: Option<Assignment>,
 }
 
 impl Title {
@@ -385,6 +388,12 @@ pub enum Request {
         #[serde(default)]
         rip: bool,
     },
+    /// Goes on without a title that failed, or without all that did. A retry
+    /// brings them back.
+    Skip {
+        job: u32,
+        title: Option<u32>,
+    },
     /// Checks a job's episode numbers by listening once more.
     Listen {
         job: u32,
@@ -502,6 +511,7 @@ mod tests {
             rip: None,
             encode: None,
             filed: None,
+            left_out: None,
         }
     }
 

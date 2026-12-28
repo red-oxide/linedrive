@@ -12,11 +12,33 @@
 {
   lib,
   handbrake,
+  ffmpeg_8-full,
   libvpl,
   libva,
   libdrm,
 }:
-handbrake.overrideAttrs (old: {
+let
+  # ffmpeg 8.1.4 has one of HandBrake's patches already, and nixpkgs applied
+  # it on top until it was dropped there. Remove this once nixpkgs-unstable
+  # has a HandBrake without A26.
+  ffmpeg = ffmpeg_8-full // {
+    overrideAttrs =
+      change:
+      ffmpeg_8-full.overrideAttrs (
+        old:
+        let
+          new = change old;
+        in
+        new
+        // lib.optionalAttrs (lib.versionAtLeast ffmpeg_8-full.version "8.1.4") {
+          patches = lib.filter (
+            p: !lib.hasInfix "/A26-avformat-movenc-fix-mov_create_dvd_sub" "${p}"
+          ) new.patches;
+        }
+      );
+  };
+in
+(handbrake.override { ffmpeg_8-full = ffmpeg; }).overrideAttrs (old: {
   pname = "handbrake-qsv";
 
   # QSV on Linux goes through VA-API (libhb includes va/va_drm.h).

@@ -127,7 +127,12 @@ job, `a` approves it, and `?` lists the keys. To correct it:
 - `[` and `]` swap episodes, `+` and `-` change the number, `space` skips.
 - `x` files a title as an extra, under its known name if it has one.
 
-`linedrive status`, `approve`, `retry`, `cancel`, `eject` and `log` do the same
+If a title fails, `r` tries it again. To go on with the others, move to it and
+press `space`, or run `linedrive skip <job>`. It's remembered: after cleaning the
+disc, press `r` on the finished job, then put the disc in, and only that title is
+ripped.
+
+`linedrive status`, `approve`, `retry`, `skip`, `cancel`, `eject` and `log` do the same
 from scripts; `status --json` is for programs.
 
 ## How good are the guesses?

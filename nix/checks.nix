@@ -91,7 +91,7 @@
               services.linedrive = {
                 enable = true;
                 makemkvPackage = makemkv;
-                handbrakePackage = pkgs.handbrake;
+                handbrakePackage = config.packages.handbrake-qsv;
                 makemkvKeyFile = "/etc/makemkv-key";
                 library = {
                   movies = "/srv/Movies";
@@ -169,7 +169,7 @@
               services.linedrive = {
                 enable = true;
                 makemkvPackage = makemkv;
-                handbrakePackage = pkgs.handbrake;
+                handbrakePackage = config.packages.handbrake-qsv;
                 library = {
                   movies = "/srv/Movies";
                   shows = "/srv/Shows";
