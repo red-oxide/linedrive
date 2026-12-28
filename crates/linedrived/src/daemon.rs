@@ -462,7 +462,7 @@ impl Daemon {
                 a.percent = percent;
                 let spent = start.elapsed().as_secs_f32();
                 a.eta_seconds = (percent > 1.0 && spent > 5.0)
-                    .then(|| (spent / percent * (100.0 - percent)) as u64);
+                    .then_some((spent / percent * (100.0 - percent)) as u64);
             }
         });
         self.lock().activity.retain(|a| !key(a));
