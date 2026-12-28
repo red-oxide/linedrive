@@ -198,6 +198,21 @@ impl App {
             KeyCode::Char('R') if job.failure().is_some() => {
                 return vec![Request::Retry { job: id, rip: true }];
             }
+            // What failed can be left out of what's under way.
+            KeyCode::Char(' ') if job.stage() != Stage::Review && job.failure().is_some() => {
+                match job.titles.get(self.selected_title) {
+                    Some(t) if t.wanted() && t.error.is_some() => {
+                        return vec![Request::Skip {
+                            job: id,
+                            title: Some(t.index),
+                        }];
+                    }
+                    _ if job.stage() == Stage::Confirm => {
+                        return self.assign_key(&job, MediaKind::Show, key);
+                    }
+                    _ => self.error = Some("Move to the title that failed first".into()),
+                }
+            }
             KeyCode::Char('c') if !matches!(job.stage(), Stage::Done | Stage::Cancelled) => {
                 self.popup = Some(Popup::Cancel);
             }
@@ -530,10 +545,16 @@ fn number_from(job: &Job, season: u16, first: u16) -> Vec<Request> {
     let mut next = first;
     let mut out = Vec::new();
     for title in &job.titles {
-        let Assignment::Episode { number, last, .. } = title.assignment else {
+        // One that failed and was left out keeps its place.
+        let becomes = title.left_out.as_ref().unwrap_or(&title.assignment);
+        let &Assignment::Episode { number, last, .. } = becomes else {
             continue;
         };
         let more = last.map_or(0, |last| last.saturating_sub(number));
+        if title.left_out.is_some() {
+            next = next.saturating_add(more).saturating_add(1);
+            continue;
+        }
         out.push(Request::Assign {
             job: job.id,
             title: title.index,
@@ -567,7 +588,8 @@ fn free_episode(job: &Job, season: u16) -> u16 {
 #[cfg(test)]
 pub mod tests {
     use linedrive_api::{
-        Activity, Check, Decision, Disc, DiscKind, Drive, DriveState, Episode, Media, TitleState,
+        Activity, Check, Decision, Disc, DiscKind, Drive, DriveState, Episode, Failure, Media,
+        TitleState,
     };
 
     use super::*;
@@ -591,6 +613,7 @@ pub mod tests {
             rip: None,
             encode: None,
             filed: None,
+            left_out: None,
         }
     }
 
@@ -735,6 +758,33 @@ pub mod tests {
         assert_eq!(app.selected_title, 2);
         assert_eq!(press(&mut app, " "), [assign(2, Assignment::Skip)]);
         assert_eq!(press(&mut app, "jj "), [assign(4, episode(4))]);
+    }
+
+    #[test]
+    fn what_failed_can_be_left_out() {
+        let mut app = app();
+        let job = &mut app.snapshot.as_mut().unwrap().jobs[0];
+        job.decision = Decision::Approved;
+        job.titles[2].error = Some(Failure {
+            stage: Stage::Rip,
+            message: "scratched".into(),
+            retry_at: None,
+        });
+        assert_eq!(press(&mut app, "\n "), []);
+        assert!(app.error.is_some());
+        let skip = Request::Skip {
+            job: 7,
+            title: Some(2),
+        };
+        assert_eq!(press(&mut app, "j "), [skip]);
+
+        // Numbering the rest leaves room for it.
+        let job = &mut app.snapshot.as_mut().unwrap().jobs[0];
+        let title = &mut job.titles[2];
+        title.error = None;
+        title.left_out = Some(std::mem::take(&mut title.assignment));
+        let sent = number_from(job, 2, 5);
+        assert_eq!(sent, [assign(1, episode(5)), assign(3, episode(7))]);
     }
 
     #[test]

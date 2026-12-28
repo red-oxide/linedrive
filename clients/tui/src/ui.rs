@@ -70,6 +70,10 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     } else if !app.waiting.is_empty() {
         Line::from("working…").cyan()
     } else {
+        let failed = app.job().is_some_and(|j| j.failure().is_some());
+        let left_out = app
+            .job()
+            .is_some_and(|j| j.titles.iter().any(|t| t.left_out.is_some()));
         let keys = match app.job().map(Job::stage) {
             None => "enter open   o eject   R read again   D forget   ? keys   q quit",
             Some(Stage::Review) => {
@@ -79,8 +83,12 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
                 "a file them   S number from   [ ] swap   + - episode   t listen again   ? keys"
             }
             Some(Stage::Match) => "a don't wait, file them   c cancel   L log   q back",
+            Some(Stage::Done) if left_out => "r try what was left out again   L log   q back",
             Some(Stage::Done) => "L log   q back",
             Some(Stage::Cancelled) => "r reopen   L log   q back",
+            Some(_) if failed => {
+                "r retry   R rip again   space go on without it   c cancel   L log   q back"
+            }
             Some(_) => "r retry   R rip again   c cancel   L log   q back",
         };
         Line::from(keys).dim()
@@ -138,7 +146,19 @@ pub fn job_status(snapshot: &Snapshot, job: &Job) -> String {
         Stage::Match => "waiting to check the episodes".into(),
         Stage::Confirm => "check the episode numbers".into(),
         Stage::File => "waiting to file".into(),
-        Stage::Done => "in the library".into(),
+        Stage::Done => {
+            let left_out: Vec<String> = job
+                .titles
+                .iter()
+                .filter(|t| t.left_out.is_some())
+                .map(|t| t.index.to_string())
+                .collect();
+            if left_out.is_empty() {
+                "in the library".into()
+            } else {
+                format!("in the library, without title {}", left_out.join(", "))
+            }
+        }
         Stage::Cancelled => "cancelled".into(),
     }
 }
@@ -177,6 +197,7 @@ fn list(frame: &mut Frame, app: &App, snapshot: &Snapshot, area: Rect) {
 
 fn assignment(title: &Title, media: Option<&Media>) -> String {
     match &title.assignment {
+        Assignment::Skip if title.left_out.is_some() => "failed, left out".into(),
         Assignment::Skip => match &title.known_as {
             Some(name) => format!("skip ({name})"),
             None => "skip".into(),
@@ -341,14 +362,14 @@ const HELP: &[(&str, &str)] = &[
     ("s", "search for what the disc is"),
     ("n", "type the name yourself: Title (Year)"),
     ("S", "set the season, and the first episode if you like"),
-    ("space", "skip a title, or take it after all"),
+    ("space", "skip a title, also one that failed; or take it"),
     ("+ -", "change the episode number"),
     ("[ ]", "swap with the title above or below"),
     ("2", "two episodes in one title, or just one"),
     ("x", "file it as an extra"),
     ("e", "encode, or keep the original video"),
     ("t", "check a show's episodes by listening again"),
-    ("r", "retry what failed, or reopen a cancelled job"),
+    ("r", "retry what failed or was left out; reopen a job"),
     ("R", "rip what failed again, from the disc"),
     ("c", "cancel the job"),
     ("L", "the job's log"),

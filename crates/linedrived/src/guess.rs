@@ -529,6 +529,7 @@ pub mod tests {
             rip: None,
             encode: None,
             filed: None,
+            left_out: None,
         }
     }
 

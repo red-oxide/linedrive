@@ -800,6 +800,8 @@ impl Daemon {
         let mut episodes: Vec<(usize, u16, u16, u16)> = titles
             .iter()
             .enumerate()
+            // Those are done with; their files are gone.
+            .filter(|(_, t)| t.state != TitleState::Filed)
             .filter_map(|(i, t)| match t.assignment {
                 Assignment::Episode {
                     season,
@@ -854,12 +856,20 @@ impl Daemon {
             // Asking for one that doesn't exist costs no download.
             (1..=highest.saturating_add(6).max(30)).collect()
         };
+        let filed: Vec<u16> = job
+            .wanted()
+            .filter(|t| t.state == TitleState::Filed)
+            .filter_map(|t| match t.assignment {
+                Assignment::Episode { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect();
         let disc: Vec<u16> = episodes.iter().map(|e| e.2).collect();
         let mut allowed = episodes.len() * 2 + 8;
         let mut matcher = Matcher::new(&transcripts);
         let mut session = Session::default();
         let mut found = vec![None; episodes.len()];
-        let mut tried = Vec::new();
+        let mut tried = filed;
         let mut trouble = None;
         let mut compared = 0;
         while found.iter().any(Option::is_none)
@@ -963,12 +973,30 @@ impl Daemon {
             t.filed = Some(path);
         });
         _ = fs::remove_dir_all(self.staging(id).join(format!("title-{index}")));
-        if let Ok(job) = self.job(id)
-            && job.stage() == Stage::Done
-        {
-            _ = fs::remove_dir_all(self.staging(id));
-            self.notifier.send(&job.name(), "in the library");
+        self.finish(id);
+    }
+
+    /// Tidies up and says so, if that was the last of a job.
+    fn finish(&self, id: u32) {
+        let Ok(job) = self.job(id) else {
+            return;
+        };
+        if job.stage() != Stage::Done {
+            return;
         }
+        _ = fs::remove_dir_all(self.staging(id));
+        let left_out: Vec<_> = job
+            .titles
+            .iter()
+            .filter(|t| t.left_out.is_some())
+            .map(|t| t.index.to_string())
+            .collect();
+        let message = if left_out.is_empty() {
+            "in the library".to_owned()
+        } else {
+            format!("in the library, without title {}", left_out.join(", "))
+        };
+        self.notifier.send(&job.name(), &message);
     }
 
     /// Deletes a cancelled job's files, once nothing is using them.
@@ -1142,14 +1170,20 @@ impl Daemon {
                 .or(guess::label(&j.disc.label).disc);
             same && j.decision == Decision::Approved && number == Some(disc - 1)
         })?;
-        before
-            .wanted()
-            .filter_map(|t| match t.assignment {
-                Assignment::Episode { number, last, .. } => Some(last.unwrap_or(number)),
-                _ => None,
-            })
-            .max()
-            .map(|n| n + 1)
+        // One that was left out still has its place.
+        let mut end = None;
+        let mut missing = 0;
+        for title in &before.titles {
+            if let Assignment::Episode { number, last, .. } = title.assignment {
+                let last = last.unwrap_or(number);
+                if end.is_none_or(|end| last > end) {
+                    (end, missing) = (Some(last), 0);
+                }
+            } else if let Some(Assignment::Episode { number, last, .. }) = title.left_out {
+                missing += last.map_or(0, |l| l.saturating_sub(number)) + 1;
+            }
+        }
+        end.map(|n| n + missing + 1)
     }
 
     // ---- Requests ---------------------------------------------------------
@@ -1262,6 +1296,7 @@ impl Daemon {
                     title.index
                 );
                 title.assignment = assignment;
+                title.left_out = None;
                 title.sure = true;
                 Ok(Response::Ok)
             }),
@@ -1319,7 +1354,18 @@ impl Daemon {
                         job.decision = Decision::Review;
                         return Ok(());
                     }
-                    ensure!(job.failure().is_some(), "nothing in job {} failed", job.id);
+                    if job.failure().is_none() {
+                        ensure!(bring_back(job), "nothing in job {} failed", job.id);
+                        let guessed = |t: &Title| {
+                            t.state != TitleState::Filed
+                                && !t.sure
+                                && matches!(t.assignment, Assignment::Episode { .. })
+                        };
+                        if self.subtitles.is_some() && job.wanted().any(guessed) {
+                            job.check = Check::Waiting;
+                        }
+                        return Ok(());
+                    }
                     for title in &mut job.titles {
                         if title.error.take().is_some() && rip {
                             title.state = TitleState::Pending;
@@ -1329,6 +1375,48 @@ impl Daemon {
                     }
                     Ok(())
                 })?;
+                Ok(Response::Ok)
+            }
+            Request::Skip { job: id, title } => {
+                let mut state = self.lock();
+                let busy: Vec<u32> = state
+                    .activity
+                    .iter()
+                    .filter(|a| a.job == id)
+                    .map(|a| a.title)
+                    .collect();
+                let job = state
+                    .jobs
+                    .get_mut(&id)
+                    .with_context(|| format!("there's no job {id}"))?;
+                ensure!(
+                    job.decision == Decision::Approved,
+                    "job {id} hasn't been started"
+                );
+                let failed = |t: &Title| {
+                    t.wanted() && t.error.is_some() && title.is_none_or(|index| index == t.index)
+                };
+                ensure!(
+                    job.titles.iter().any(failed),
+                    "only a title that failed can be skipped now"
+                );
+                ensure!(
+                    !job.titles
+                        .iter()
+                        .any(|t| failed(t) && busy.contains(&t.index)),
+                    "it's being tried again right now"
+                );
+                ensure!(
+                    job.wanted().any(|t| !failed(t)),
+                    "that would leave nothing; cancel job {id} instead"
+                );
+                for t in job.titles.iter_mut().filter(|t| failed(t)) {
+                    t.left_out = Some(std::mem::take(&mut t.assignment));
+                    t.error = None;
+                }
+                self.save(job);
+                drop(state);
+                self.finish(id);
                 Ok(Response::Ok)
             }
             Request::Listen { job } => {
@@ -1352,6 +1440,9 @@ impl Daemon {
                     );
                     job.decision = Decision::Cancelled;
                     for title in &mut job.titles {
+                        if let Some(was) = title.left_out.take() {
+                            title.assignment = was;
+                        }
                         title.error = None;
                         title.rip = None;
                         title.encode = None;
@@ -1413,6 +1504,47 @@ impl Daemon {
 }
 
 /// Reads `Encoding: task 1 of 2, 31.25 % (...)`.
+/// Wants the titles again that a job went on without. If there were any,
+/// returns true.
+fn bring_back(job: &mut Job) -> bool {
+    let mut any = false;
+    for i in 0..job.titles.len() {
+        let Some(mut was) = job.titles[i].left_out.take() else {
+            continue;
+        };
+        any = true;
+        // The others may have turned out to be other episodes since, so go by
+        // the one before it, or else the one after.
+        if let Assignment::Episode {
+            season,
+            number,
+            last,
+        } = &mut was
+            && !job.titles[i].sure
+        {
+            let more = last.map_or(0, |l| l.saturating_sub(*number));
+            let episode = |t: &Title| match t.assignment {
+                Assignment::Episode {
+                    season: s,
+                    number,
+                    last,
+                } if s == *season => Some((number, last.unwrap_or(number))),
+                _ => None,
+            };
+            let before = job.titles[..i].iter().rev().find_map(episode);
+            let after = job.titles[i + 1..].iter().find_map(episode);
+            if let Some((_, end)) = before {
+                *number = end.saturating_add(1);
+            } else if let Some((start, _)) = after {
+                *number = start.saturating_sub(more + 1).max(1);
+            }
+            *last = last.map(|_| number.saturating_add(more));
+        }
+        job.titles[i].assignment = was;
+    }
+    any
+}
+
 fn encode_progress(line: &str) -> Option<f32> {
     let rest = line.trim().strip_prefix("Encoding: task ")?;
     let (task, rest) = rest.split_once(" of ")?;

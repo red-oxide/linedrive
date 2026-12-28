@@ -273,6 +273,63 @@ fn a_bad_title_keeps_the_disc_and_only_it_is_ripped_again() {
 }
 
 #[test]
+fn a_bad_title_can_be_left_out_and_fetched_later() {
+    let rig = Rig::new("");
+    rig.touch("scratched-1");
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    let skip = |title| Request::Skip { job: 1, title };
+    assert!(rig.error(skip(None)).contains("hasn't been started"));
+    rig.approve();
+    rig.wait_failure(1);
+    rig.wait("the others", |_| rig.library().len() == 2);
+    assert!(
+        rig.error(skip(Some(0)))
+            .contains("only a title that failed")
+    );
+    rig.ok(skip(None));
+    let job = rig.wait_stage(1, Stage::Done);
+    assert!(job.titles[1].left_out.is_some());
+    // Nothing holds the disc any more.
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig.wait("clean staging", |_| !rig.daemon.staging(1).exists());
+
+    // Once it's been cleaned.
+    rig.untouch("scratched-1");
+    fs::write(rig.dir.path().join("calls"), "").unwrap();
+    rig.ok(Request::Retry { job: 1, rip: false });
+    rig.insert();
+    rig.wait_stage(1, Stage::Done);
+    assert_eq!(rig.library().len(), 3);
+    assert!(rig.library()[1].ends_with("S02E02.mkv"));
+    let calls = fs::read_to_string(rig.dir.path().join("calls")).unwrap();
+    assert_eq!(calls.matches(" mkv ").count(), 1, "{calls}");
+    assert!(
+        rig.error(Request::Retry { job: 1, rip: false })
+            .contains("nothing in job 1 failed")
+    );
+}
+
+#[test]
+fn everything_cannot_be_left_out() {
+    let rig = Rig::new("");
+    for title in 0..3 {
+        rig.touch(&format!("scratched-{title}"));
+    }
+    rig.insert();
+    rig.wait_stage(1, Stage::Review);
+    rig.approve();
+    rig.wait("all to fail", |s| {
+        s.activity.is_empty() && s.jobs[0].wanted().all(|t| t.error.is_some())
+    });
+    let skip = Request::Skip {
+        job: 1,
+        title: None,
+    };
+    assert!(rig.error(skip).contains("cancel job 1 instead"));
+}
+
+#[test]
 fn a_failed_encode_is_retried_without_the_disc() {
     let rig = Rig::new("");
     rig.touch("no-gpu");
@@ -418,7 +475,10 @@ fn a_crash_after_filing_does_not_stop_the_job() {
 /// A disc whose titles 0, 1 and 2 are really the given episodes, with
 /// subtitles for every episode of the season but `missing`.
 fn listening(really: [u16; 3], missing: &[u16]) -> Rig {
-    let mut rig = Rig::new("");
+    listening_on(Rig::new(""), really, missing)
+}
+
+fn listening_on(mut rig: Rig, really: [u16; 3], missing: &[u16]) -> Rig {
     rig.touch("listen");
     let say = |n: u16, from, to| dialogue::tests::dialogue(n.into(), 3000)[from..to].join(" ");
     for (title, number) in really.iter().enumerate() {
@@ -512,6 +572,32 @@ fn a_job_can_be_listened_to_again() {
         rig.error(Request::Listen { job: 1 })
             .contains("isn't waiting")
     );
+}
+
+#[test]
+fn the_others_are_told_apart_without_the_one_that_failed() {
+    let rig = Rig::new("");
+    rig.touch("scratched-1");
+    let rig = listening_on(rig, [7, 8, 9], &[]);
+    assert_eq!(rig.wait_failure(1).stage, Stage::Rip);
+    rig.ok(Request::Skip {
+        job: 1,
+        title: Some(1),
+    });
+    let job = rig.wait_stage(1, Stage::Confirm);
+    assert_eq!(episode_numbers(&job), [7, 9]);
+    rig.approve();
+    rig.wait_stage(1, Stage::Done);
+
+    // It comes back between them, and only it is listened to.
+    rig.untouch("scratched-1");
+    rig.wait("empty tray", |s| s.drives[0].state == DriveState::Empty);
+    rig.ok(Request::Retry { job: 1, rip: false });
+    assert_eq!(episode_numbers(&rig.daemon.job(1).unwrap()), [7, 8, 9]);
+    rig.insert();
+    let job = rig.wait_stage(1, Stage::Done);
+    assert_eq!(job.check, Check::Settled);
+    assert_eq!(rig.library().len(), 3);
 }
 
 #[test]

@@ -48,6 +48,12 @@ enum Command {
         #[arg(long)]
         rip: bool,
     },
+    /// Go on without what failed. `retry` brings it back.
+    Skip {
+        job: u32,
+        /// Only this title.
+        title: Option<u32>,
+    },
     /// Check a show's episode numbers by listening again.
     Listen { job: u32 },
     /// Stop a job and delete what isn't filed yet.
@@ -100,6 +106,7 @@ fn run(client: &Client, command: Command) -> Result<()> {
         }
         Command::Approve { job, replace } => Request::Approve { job, replace },
         Command::Retry { job, rip } => Request::Retry { job, rip },
+        Command::Skip { job, title } => Request::Skip { job, title },
         Command::Listen { job } => Request::Listen { job },
         Command::Cancel { job } => Request::Cancel { job },
         Command::Remove { job } => Request::Remove { job },
